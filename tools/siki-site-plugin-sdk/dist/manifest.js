@@ -44,6 +44,20 @@ function validatePost(post, errors) {
 }
 
 /** The writing a manifest declares, as the registry lists it. */
+const THREAD_KEYS = ['partial'];
+function validateThread(thread, errors) {
+  if (thread === undefined) return undefined;
+  if (!thread || typeof thread !== 'object' || Array.isArray(thread)) {
+    errors.push('siki.thread must be an object');
+    return undefined;
+  }
+  const t = thread;
+  for (const k of Object.keys(t)) if (!THREAD_KEYS.includes(k)) errors.push(`siki.thread.${k} is not supported`);
+  if (t.partial !== undefined && typeof t.partial !== 'boolean') errors.push('siki.thread.partial must be true or false');
+  return t.partial ? {
+    partial: true
+  } : undefined;
+}
 function postSummary(post) {
   if (!post) return [];
   return [post.reply && 'reply', post.thread && 'thread', post.votes && 'votes'].filter(k => !!k);
@@ -114,6 +128,7 @@ function validateManifest(pkg, reservedIds = []) {
   }
   if (Array.isArray(s.domains) && new Set(s.domains).size !== s.domains.length) errors.push('siki.domains has duplicates');
   const post = validatePost(s.post, errors);
+  const thread = validateThread(s.thread, errors);
   const login = validateLogin(s.login, Array.isArray(s.domains) ? s.domains.filter(d => typeof d === 'string') : [], errors);
   if (!isText(p.version) || !SEMVER_RE.test(p.version)) errors.push('version must be semver');
   const main = p.main ?? 'index.js';
@@ -136,6 +151,7 @@ function validateManifest(pkg, reservedIds = []) {
   };
   if (login) manifest.login = login;
   if (post) manifest.post = post;
+  if (thread) manifest.thread = thread;
   return {
     errors,
     manifest

@@ -152,3 +152,22 @@ export function toDatText(page: ThreadPage): Converted {
   const prefix = first > 1 ? `%%IDX_OFFSET=${first - 1}%%` : ''
   return { text: prefix + lines.join('\n'), warnings }
 }
+
+/**
+ * The number of posts a partial thread has (siki.thread.partial): ThreadPage.total, but
+ * never fewer than the highest post number returned. Undefined when neither is known.
+ */
+export function threadTotal(page: ThreadPage, warnings: string[] = []): number | undefined {
+  let highest = 0
+  for (const post of Array.isArray(page?.posts) ? page.posts : []) {
+    if (Number.isInteger(post?.num) && post.num > highest) highest = post.num
+  }
+  const total = page?.total
+  if (total === undefined) return highest || undefined
+  if (!Number.isInteger(total) || total < 0) {
+    warnings.push(`invalid total ${JSON.stringify(total)}`)
+    return highest || undefined
+  }
+  if (total < highest) warnings.push(`total ${total} is less than post ${highest}`)
+  return Math.max(total, highest) || undefined
+}

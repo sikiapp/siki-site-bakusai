@@ -224,7 +224,7 @@ const plugin: SitePlugin = {
     // the whole thread so the stored posts are replaced, anchors included.
     const ids = opts.knownPostIds ?? []
     const idsMatch = ids.some(id => id !== undefined) && ids.every((id, i) => id === undefined || id === String(i))
-    const knownCount = opts.retry || !idsMatch ? 0 : opts.knownCount
+    const knownCount = idsMatch ? opts.knownCount : 0
 
     const read = async (page: number) => {
       const res = await fetchPage(ctx, threadPageUrl(ref, page))
@@ -232,43 +232,55 @@ const plugin: SitePlugin = {
       if (res.status !== 200) throw new Error(`HTTP ${res.status}`)
       const error = accessError(res.text)
       if (error) throw error.missing ? ctx.errors.notFound(error.message) : new Error(error.message)
-      return parseThreadPage(res.text)
+      return { page, data: parseThreadPage(res.text) }
+    }
+    const result = (pages: ReadPage[]): ThreadPage => {
+      const { data } = pages[0]
+      const total = Math.max(...pages.map(p => p.data.total)) + 1
+      const posts = pagePosts(pages, lastPage(total))
+      if (!posts.length && knownCount === 0) throw ctx.errors.notFound('no posts')
+      return { ...(data.title ? { title: data.title } : {}), posts, total }
     }
 
-    // The first comment not stored is the site's #knownCount (the top post is #0).
-    const startPage = knownCount > 1 ? Math.ceil(knownCount / PAGE_SIZE) : 1
-    const first = await read(startPage)
+    // The reader scrolled to posts not loaded (siki.thread.partial): the page of the first.
+    if (opts.range && idsMatch) {
+      const page = await read(pageOf(opts.range.from))
+      await saveForm(ctx, ref, page.data.form)
+      return result([page])
+    }
+
+    // The whole thread: a retry, or a log stored without the plugin's numbers.
+    if (opts.retry || (opts.knownCount > 0 && !idsMatch)) {
+      const first = await read(1)
+      const pages = [first]
+      const last = Math.min(lastPage(first.data.total + 1), MAX_PAGES)
+      for (let next = 2; next <= last; next++) {
+        try {
+          pages.push(await read(next))
+        } catch (e) {
+          // Keep what was read; the rest shows as not loaded and loads as the reader scrolls.
+          ctx.log.warn(`page ${next} of ${ref.threadkey}: ${e instanceof Error ? e.message : e}`)
+          break
+        }
+      }
+      await saveForm(ctx, ref, pages[pages.length - 1].data.form)
+      return result(pages)
+    }
+
+    // Opening reads the first page; an update reads the page of the first post not stored
+    // and the last page. Pages between show as not loaded until the reader scrolls to them.
+    const first = await read(knownCount > 0 ? pageOf(knownCount + 1) : 1)
     const pages = [first]
-    const last = Math.min(Math.max(startPage, Math.ceil(first.total / PAGE_SIZE)), startPage + MAX_PAGES - 1)
-    for (let next = startPage + 1; next <= last; next++) {
+    const last = lastPage(first.data.total + 1)
+    if (knownCount > 0 && last > first.page) {
       try {
-        pages.push(await read(next))
+        pages.push(await read(last))
       } catch (e) {
-        // Keep what was read: the next update goes on from there.
-        ctx.log.warn(`page ${next} of ${ref.threadkey}: ${e instanceof Error ? e.message : e}`)
-        break
+        ctx.log.warn(`page ${last} of ${ref.threadkey}: ${e instanceof Error ? e.message : e}`)
       }
     }
-    await saveForm(ctx, ref, pages[pages.length - 1].form)
-
-    const posts: Post[] = []
-    let prev = knownCount
-    if (startPage === 1 && first.top && knownCount === 0) {
-      posts.push({ ...first.top, num: 1, postId: '0' })
-      prev = 1
-    }
-    for (const c of pages.flatMap(p => p.comments)) {
-      const num = c.siteNum + 1
-      if (num <= prev) continue
-      // A comment the site no longer shows leaves a gap.
-      for (let gap = Math.max(prev + 1, (startPage - 1) * PAGE_SIZE + 2); gap < num; gap++) {
-        posts.push({ num: gap, name: '', body: '', deleted: true })
-      }
-      posts.push(c.post)
-      prev = num
-    }
-    if (!posts.length && knownCount === 0) throw ctx.errors.notFound('no posts')
-    return { ...(first.title ? { title: first.title } : {}), posts }
+    await saveForm(ctx, ref, pages[pages.length - 1].data.form)
+    return result(pages)
   },
 
   post: {
@@ -493,6 +505,43 @@ export function parseThreadList(html: string, ctx: SiteContext): ThreadRow[] {
 }
 
 export type Comment = { siteNum: number, post: Post }
+
+type ReadPage = { page: number, data: ThreadPageData }
+
+/** The page holding post num: page n has the top post (page 1) and posts 50(n-1)+2 to 50n+1. */
+export function pageOf(num: number): number {
+  return Math.max(1, Math.ceil((num - 1) / PAGE_SIZE))
+}
+
+/** The page of a thread's last post, for a thread of `total` posts. */
+export const lastPage = (total: number) => pageOf(Math.max(1, total))
+
+/**
+ * The posts of the pages read, in order. A comment the site no longer shows leaves a gap,
+ * filled with a deleted post; so does one missing at the end of a page before the last.
+ */
+export function pagePosts(pages: ReadPage[], last: number): Post[] {
+  const posts: Post[] = []
+  let prev = 0
+  for (const { page, data } of [...pages].sort((a, b) => a.page - b.page)) {
+    const first = (page - 1) * PAGE_SIZE + 2, end = page * PAGE_SIZE + 1
+    if (page === 1 && data.top) {
+      posts.push({ ...data.top, num: 1, postId: '0' })
+      prev = 1
+    }
+    prev = Math.max(prev, first - 1)
+    const gaps = (to: number) => { for (let n = prev + 1; n < to; n++) posts.push({ num: n, name: '', body: '', deleted: true }) }
+    for (const c of data.comments) {
+      const num = c.siteNum + 1
+      if (num <= prev || num > end) continue
+      gaps(num)
+      posts.push(c.post)
+      prev = num
+    }
+    if (page < last) gaps(end + 1)
+  }
+  return posts
+}
 
 export type ThreadPageData = {
   title?: string

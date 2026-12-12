@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { createTestContext, readManifest, runCreateThread, runReply, runResolveUrl, runThread, runThreadList } from 'siki-site-plugin-sdk/testing'
-import plugin, { BOARD_PAGES, bodyHtml, boardPageUrl, DONE_URL, PAGE_SIZE, setPageGap, threadPageUrl, toSiteAnchors } from '../src/index'
+import plugin, { BOARD_PAGES, bodyHtml, boardPageUrl, DONE_URL, lastPage, PAGE_SIZE, pageOf, pagePosts, setPageGap, threadPageUrl, toSiteAnchors } from '../src/index'
 
 // Pages are built here in the shape of bakusai.com's PC pages (December 2026) rather than
 // copied, so the tests hold no one's posts.
@@ -57,6 +57,7 @@ test('package.json is a valid manifest that writes replies and threads', () => {
   assert.deepEqual(readManifest(join(__dirname, '..')).errors, [])
   assert.deepEqual(domains, ['bakusai.com'])
   assert.deepEqual(manifest?.post, { reply: true, thread: true })
+  assert.deepEqual(manifest?.thread, { partial: true }, 'long threads load as the reader scrolls')
   assert.equal(manifest?.login?.[0].url, 'https://bakusai.com/auth/login/')
 })
 
@@ -121,33 +122,55 @@ test('a thread reads page by page; the top post is 1 and comment #n is n + 1', a
     [threadPageUrl(thread, 1)]: threadPage(nums.filter(n => n <= PAGE_SIZE), total, { top: `top line<br />\n<a href="https://news.example/a" target="_blank"><p class="newsUrl">元記事を読む</p></a><iframe src="https://www.youtube.com/embed/AbCdEf123"></iframe><div id="newsRecommendBbs"><a href="/thr_tl/x/">関連</a></div>` }),
     [threadPageUrl(thread, 2)]: threadPage(nums.filter(n => n > PAGE_SIZE), total, { uq: '2' }).replace('comment 51', `${tipso(50)}<br />\n${'&gt;&gt;0'} and <a href="https://example.com/x">https://example.com/x</a><img data-original="https://img2.bakusai.com/m/imagebbs/_nosync/4/5/6/240.jpeg">`),
   }
+  // Opening reads the first page; the total makes Siki show the rest as not loaded.
   const ctx = createTestContext({ routes })
   const { page, warnings } = await runThread(plugin, thread, ctx)
   assert.deepEqual(warnings, [])
   assert.equal(page.title, 'テスト & スレ')
-  assert.deepEqual(page.posts.map(p => p.num), range(1, total + 1))
+  assert.deepEqual(page.posts.map(p => p.num), range(1, PAGE_SIZE + 1))
+  assert.equal(page.total, total + 1)
   const top = page.posts[0]
   assert.deepEqual([top.postId, top.name, top.postedAt], ['0', '匿名さん', new Date(2026, 11, 1, 6, 6).getTime()])
   assert.equal(top.body, 'top line<br>元記事を読む https://news.example/a<br>https://www.youtube.com/watch?v=AbCdEf123<br>https://img2.bakusai.com/m/imagebbs/_nosync/1/2/3/900.jpeg')
   assert.equal(page.posts[7].deleted, true, '#7 is gone')
-  const c = page.posts[51]
+  assert.deepEqual(ctx.requests.map(r => r.url), [threadPageUrl(thread, 1)])
+
+  // Scrolling to post 55 reads the page that holds it.
+  const known = page.posts.map(p => p.postId).concat(Array(total + 1 - page.posts.length).fill(undefined))
+  const scrolled = createTestContext({ routes })
+  const part = (await runThread(plugin, thread, scrolled, { knownCount: total + 1, knownPostIds: known, range: { from: 55, to: 60 }, loaded: [{ from: 1, to: 51 }] })).page
+  assert.deepEqual(scrolled.requests.map(r => r.url), [threadPageUrl(thread, 2)])
+  assert.deepEqual(part.posts.map(p => p.num), range(52, total + 1))
+  assert.equal(part.total, total + 1)
+  const c = part.posts[0]
   assert.deepEqual([c.num, c.postId, c.name, c.postedAt], [52, '51', '匿名さん', new Date(2026, 11, 1, 6, 51).getTime()])
   assert.equal(c.body, '&gt;&gt;51<br>&gt;&gt;1 and https://example.com/x<br>https://img2.bakusai.com/m/imagebbs/_nosync/4/5/6/900.jpeg')
-  assert.deepEqual(ctx.requests.map(r => r.url), [threadPageUrl(thread, 1), threadPageUrl(thread, 2)])
-  assert.equal((ctx.storeData().forms as any)['104_523/13657414'].action, '/thr_cp/usp=a3c104b523t13657414uq2/', 'the form of the last page read')
-
-  // An update reads from the page of the first comment not stored.
-  const known = page.posts.slice(0, 56).map(p => p.postId)
-  const upd = createTestContext({ routes })
-  const next = (await runThread(plugin, thread, upd, { knownCount: 56, knownPostIds: known })).page
-  assert.deepEqual(upd.requests.map(r => r.url), [threadPageUrl(thread, 2)])
-  assert.deepEqual(next.posts.map(p => p.num), range(57, total + 1))
+  assert.equal((scrolled.storeData().forms as any)['104_523/13657414'].action, '/thr_cp/usp=a3c104b523t13657414uq2/', 'the form of the page read')
 
   // A log the built-in stored has no ids and anchors by the site's numbers: read it all.
   const builtin = createTestContext({ routes })
   const again = (await runThread(plugin, thread, builtin, { knownCount: 56, knownPostIds: Array(56).fill(undefined) })).page
   assert.equal(builtin.requests.length, 2)
-  assert.equal(again.posts.length, total + 1)
+  assert.deepEqual(again.posts.map(p => p.num), range(1, total + 1))
+})
+
+test('an update reads the page of the first post not stored and the last page; pages between wait for the reader', async () => {
+  const total = PAGE_SIZE * 4 + 5
+  const routes: Record<string, string> = {}
+  for (let p = 1; p <= 5; p++) routes[threadPageUrl(thread, p)] = threadPage(range((p - 1) * PAGE_SIZE + 1, Math.min(p * PAGE_SIZE, total)), total, { uq: String(p) })
+  const ctx = createTestContext({ routes })
+  // Posts 1 to 60 stored when the thread had 60.
+  const known = range(0, 59).map(String)
+  const { page } = await runThread(plugin, thread, ctx, { knownCount: 60, knownPostIds: known })
+  assert.deepEqual(ctx.requests.map(r => r.url), [threadPageUrl(thread, 2), threadPageUrl(thread, 5)])
+  assert.deepEqual(page.posts.map(p => p.num), [...range(52, 101), ...range(202, total + 1)])
+  assert.equal(page.total, total + 1)
+  assert.equal((ctx.storeData().forms as any)['104_523/13657414'].action, '/thr_cp/usp=a3c104b523t13657414uq5/', 'the form of the last page')
+
+  // On the last page already: one read.
+  const one = createTestContext({ routes })
+  await runThread(plugin, thread, one, { knownCount: 203, knownPostIds: range(0, 202).map(String) })
+  assert.deepEqual(one.requests.map(r => r.url), [threadPageUrl(thread, 5)])
 })
 
 test('a missing thread is not found; a refused later page keeps what was read', async () => {
@@ -160,12 +183,24 @@ test('a missing thread is not found; a refused later page keeps what was read', 
       [threadPageUrl(thread, 2)]: '<title>アクセスエラー｜爆サイ.com</title>[ERROR_CODE:thr_res:841]<h3 class="accessError_h3">前のページへは[戻るボタン]で戻って下さい。</h3>',
     },
   })
-  const { page } = await runThread(plugin, thread, limited)
+  const { page } = await runThread(plugin, thread, limited, { retry: true })
   assert.equal(page.posts.length, PAGE_SIZE + 1)
+  assert.equal(page.total, PAGE_SIZE + 4, 'the rest shows as not loaded')
   assert.match(String(limited.logs.find(l => l.level === 'warn')?.args[0]), /爆サイのアクセスエラーです（thr_res:841）/)
+  // A refused range read fails, so the reader can retry it.
+  await assert.rejects(plugin.getThread(thread, { knownCount: PAGE_SIZE + 4, retry: false, knownPostIds: range(0, PAGE_SIZE).map(String), range: { from: 53, to: 54 } }, limited), /thr_res:841/)
   // Refused at the first page, the read fails with the code.
   const refused = createTestContext({ routes: { [threadPageUrl(thread, 1)]: '<title>アクセスエラー｜爆サイ.com</title>[ERROR_CODE:thr_res:841]' } })
   await assert.rejects(plugin.getThread(thread, { knownCount: 0, retry: false }, refused), (e: any) => e.code !== 'not_found' && /thr_res:841/.test(e.message))
+})
+
+test('pages hold the top post and fifty comments; a comment missing at the end of a full page was deleted', () => {
+  assert.deepEqual([1, 2, 51, 52, 101, 102].map(pageOf), [1, 1, 1, 2, 2, 3])
+  assert.equal(lastPage(0), 1)
+  const page = (n: number, nums: number[]) => ({ page: n, data: { comments: nums.map(siteNum => ({ siteNum, post: { num: siteNum + 1, name: '', body: `c${siteNum}` } })), total: 0 } })
+  const posts = pagePosts([page(2, [51, 52]), page(1, range(1, 48))], 2)
+  assert.deepEqual(posts.map(p => p.num), range(2, 53), 'no top post on this first page')
+  assert.deepEqual(posts.filter(p => p.deleted).map(p => p.num), [50, 51])
 })
 
 test('bodies keep text and the site\'s anchors map both ways', () => {

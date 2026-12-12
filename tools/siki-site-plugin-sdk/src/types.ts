@@ -56,7 +56,22 @@ export type ThreadFetchOptions = {
   knownPostIds?: (string | undefined)[]
   /** Milliseconds. When this thread was last fetched, if it is stored. */
   lastFetchedAt?: number
+  /**
+   * Partial threads (siki.thread.partial) only. The posts (1-based numbers, inclusive)
+   * the reader is looking at and Siki has not loaded. Absent on an ordinary update,
+   * which reads new posts. Return at least post `from`; more or fewer is fine, Siki asks
+   * again for what is still missing.
+   */
+  range?: PostRange
+  /**
+   * Partial threads only. The stored posts, as runs of numbers in order. knownCount
+   * counts the not-loaded positions too: it is the thread's last known total.
+   */
+  loaded?: PostRange[]
 }
+
+/** Post numbers from..to, 1-based and inclusive. */
+export type PostRange = { from: number, to: number }
 
 export type Post = {
   /** 1-based post number. */
@@ -90,6 +105,12 @@ export type ThreadPage = {
   posts: Post[]
   /** The thread can no longer receive posts (past log). */
   archived?: boolean
+  /**
+   * Partial threads (siki.thread.partial) only: how many posts the thread has. Positions
+   * after the posts returned, up to this number, show as not loaded until the reader
+   * scrolls to them. Defaults to the last known total or the highest post number.
+   */
+  total?: number
 }
 
 export type FetchInit = {
@@ -259,4 +280,15 @@ export type SitePluginManifest = {
   main: string
   login?: SiteLogin[]
   post?: SitePostManifest
+  thread?: SiteThreadManifest
+}
+
+/** siki.thread: how the plugin reads threads. */
+export type SiteThreadManifest = {
+  /**
+   * getThread may return part of a long thread with its total; Siki asks for other parts
+   * (ThreadFetchOptions.range) when the reader scrolls to them. Only for sites whose
+   * posts have numbers of their own: numberPosts cannot number a part.
+   */
+  partial?: boolean
 }

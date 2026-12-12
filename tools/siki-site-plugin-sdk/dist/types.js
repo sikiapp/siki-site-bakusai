@@ -14,6 +14,8 @@ const SITE_PLUGIN_API_VERSION = exports.SITE_PLUGIN_API_VERSION = 1;
  * that post (Post.postId), for URLs that name a post by id rather than by number.
  */
 
+/** Post numbers from..to, 1-based and inclusive. */
+
 /** What a plugin can write, declared in package.json as siki.post. */
 
 /** What the user wrote in the post form. */
@@ -30,3 +32,5 @@ const SITE_PLUGIN_API_VERSION = exports.SITE_PLUGIN_API_VERSION = 1;
  * thread's login menu and opens it in its browser; the signed-in cookies then go with
  * ctx.fetch, as for built-in sites.
  */
+
+/** siki.thread: how the plugin reads threads. */

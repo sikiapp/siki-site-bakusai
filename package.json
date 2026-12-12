@@ -1,6 +1,6 @@
 {
   "name": "siki-site-bakusai",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Siki site plugin for 爆サイ.com (bakusai.com)",
   "private": true,
   "main": "dist/index.js",
@@ -25,6 +25,9 @@
     "post": {
       "reply": true,
       "thread": true
+    },
+    "thread": {
+      "partial": true
     },
     "homepage": "https://bakusai.com/",
     "repository": "https://github.com/romtenma/siki-site-bakusai"

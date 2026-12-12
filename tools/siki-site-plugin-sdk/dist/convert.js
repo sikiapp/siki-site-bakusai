@@ -9,6 +9,7 @@ exports.escapeField = escapeField;
 exports.formatDateText = formatDateText;
 exports.hostMatchesDomains = hostMatchesDomains;
 exports.isSafeKey = isSafeKey;
+exports.threadTotal = threadTotal;
 exports.toDatText = toDatText;
 exports.toSubjectText = toSubjectText;
 // Pure conversion from plugin results to the dat / subject.txt lines Siki parses.
@@ -164,4 +165,23 @@ function toDatText(page) {
     text: prefix + lines.join('\n'),
     warnings
   };
+}
+
+/**
+ * The number of posts a partial thread has (siki.thread.partial): ThreadPage.total, but
+ * never fewer than the highest post number returned. Undefined when neither is known.
+ */
+function threadTotal(page, warnings = []) {
+  let highest = 0;
+  for (const post of Array.isArray(page?.posts) ? page.posts : []) {
+    if (Number.isInteger(post?.num) && post.num > highest) highest = post.num;
+  }
+  const total = page?.total;
+  if (total === undefined) return highest || undefined;
+  if (!Number.isInteger(total) || total < 0) {
+    warnings.push(`invalid total ${JSON.stringify(total)}`);
+    return highest || undefined;
+  }
+  if (total < highest) warnings.push(`total ${total} is less than post ${highest}`);
+  return Math.max(total, highest) || undefined;
 }

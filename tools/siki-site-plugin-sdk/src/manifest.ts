@@ -1,5 +1,5 @@
 import { onDomains } from './fetch'
-import { SiteLogin, SitePluginManifest, SitePostManifest, VoteKind } from './types'
+import { SiteLogin, SitePluginManifest, SitePostManifest, SiteThreadManifest, VoteKind } from './types'
 
 export const ID_RE = /^[a-z0-9][a-z0-9_-]{1,39}$/
 export const DOMAIN_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/
@@ -45,6 +45,20 @@ function validatePost(post: unknown, errors: string[]): SitePostManifest | undef
 }
 
 /** The writing a manifest declares, as the registry lists it. */
+const THREAD_KEYS = ['partial']
+
+function validateThread(thread: unknown, errors: string[]): SiteThreadManifest | undefined {
+  if (thread === undefined) return undefined
+  if (!thread || typeof thread !== 'object' || Array.isArray(thread)) {
+    errors.push('siki.thread must be an object')
+    return undefined
+  }
+  const t = thread as Record<string, any>
+  for (const k of Object.keys(t)) if (!THREAD_KEYS.includes(k)) errors.push(`siki.thread.${k} is not supported`)
+  if (t.partial !== undefined && typeof t.partial !== 'boolean') errors.push('siki.thread.partial must be true or false')
+  return t.partial ? { partial: true } : undefined
+}
+
 export function postSummary(post: SitePostManifest | undefined): string[] {
   if (!post) return []
   return [post.reply && 'reply', post.thread && 'thread', post.votes && 'votes'].filter((k): k is string => !!k)
@@ -108,6 +122,7 @@ export function validateManifest(pkg: unknown, reservedIds: Iterable<string> = [
   }
   if (Array.isArray(s.domains) && new Set(s.domains).size !== s.domains.length) errors.push('siki.domains has duplicates')
   const post = validatePost(s.post, errors)
+  const thread = validateThread(s.thread, errors)
   const login = validateLogin(s.login, Array.isArray(s.domains) ? s.domains.filter((d: unknown) => typeof d === 'string') : [], errors)
 
   if (!isText(p.version) || !SEMVER_RE.test(p.version)) errors.push('version must be semver')
@@ -124,6 +139,7 @@ export function validateManifest(pkg: unknown, reservedIds: Iterable<string> = [
   }
   if (login) manifest.login = login
   if (post) manifest.post = post
+  if (thread) manifest.thread = thread
   return { errors, manifest }
 }
 
