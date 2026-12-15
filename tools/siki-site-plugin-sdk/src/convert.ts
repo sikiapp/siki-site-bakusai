@@ -5,9 +5,26 @@ import { Post, SiteRef, ThreadPage, ThreadRow } from './types'
 
 export type Converted = { text: string, warnings: string[] }
 
-/** Board and thread keys become file and folder names, so keep them to a safe set. */
+/** Board keys become folder names, so keep them compact and path-safe. */
 export function isSafeKey(key: unknown): key is string {
   return typeof key === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(key) && key !== '.' && key !== '..'
+}
+
+/**
+ * Post ids (seq) are never file names; they may carry opaque site tokens such as base64
+ * (+, /, =) in addition to safe key characters, up to 128 characters.
+ */
+export function isSafePostId(key: unknown): key is string {
+  return typeof key === 'string' && /^[A-Za-z0-9_.+/=-]{1,128}$/.test(key) && key !== '.' && !key.includes('..')
+}
+
+/**
+ * Thread keys become file names; percent-encoded URL slugs (such as non-ASCII names) and
+ * URI-safe filename characters are allowed up to 200 characters.
+ */
+export function isSafeThreadKey(key: unknown): key is string {
+  return typeof key === 'string' && key.length >= 1 && key.length <= 200 &&
+    /^(?:[A-Za-z0-9_.!~'()-]|%[0-9A-Fa-f]{2})+$/.test(key) && key !== '.' && key !== '..'
 }
 
 /** True when the host, without port, is one of the domains or a subdomain of one. */
@@ -23,9 +40,9 @@ export function checkRef(ref: SiteRef | null | undefined, domains: string[]): st
   if (typeof ref.host !== 'string' || !hostMatchesDomains(ref.host, domains)) return `host ${JSON.stringify(ref.host)} is outside the plugin domains`
   if (!isSafeKey(ref.board)) return `invalid board ${JSON.stringify(ref.board)}`
   if (ref.type === 'thread') {
-    if (!isSafeKey(ref.threadkey)) return `invalid threadkey ${JSON.stringify(ref.threadkey)}`
+    if (!isSafeThreadKey(ref.threadkey)) return `invalid threadkey ${JSON.stringify(ref.threadkey)}`
     if (ref.res !== undefined && !(Number.isInteger(ref.res) && ref.res >= 1)) return `invalid res ${JSON.stringify(ref.res)}`
-    if (ref.postId !== undefined && !isSafeKey(ref.postId)) return `invalid postId ${JSON.stringify(ref.postId)}`
+    if (ref.postId !== undefined && !isSafePostId(ref.postId)) return `invalid postId ${JSON.stringify(ref.postId)}`
   }
 }
 
@@ -66,7 +83,7 @@ export function toSubjectText(rows: ThreadRow[]): Converted {
   const lines: string[] = []
   if (!Array.isArray(rows)) return { text: '', warnings: ['getThreadList did not return an array'] }
   rows.forEach((row, i) => {
-    if (!isSafeKey(row?.threadkey)) return warnings.push(`row ${i}: invalid threadkey ${JSON.stringify(row?.threadkey)}`)
+    if (!isSafeThreadKey(row?.threadkey)) return warnings.push(`row ${i}: invalid threadkey ${JSON.stringify(row?.threadkey)}`)
     if (typeof row.title !== 'string' || !row.title.trim()) return warnings.push(`row ${i}: empty title`)
     const resCount = Number.isInteger(row.resCount) && row.resCount >= 0 ? row.resCount : 0
     const updated = typeof row.updatedAt === 'number' && Number.isFinite(row.updatedAt) ? Math.floor(row.updatedAt / 1000) : ''
@@ -112,7 +129,7 @@ function datLine(post: Post, title: string | undefined, warnings: string[]): str
   ]
   let postId: string | undefined
   if (post.postId !== undefined) {
-    if (isSafeKey(post.postId)) postId = post.postId
+    if (isSafePostId(post.postId)) postId = post.postId
     else warnings.push(`post ${post.num}: invalid postId ${JSON.stringify(post.postId)}`)
   }
   const up = voteCount(post.votes?.up), down = voteCount(post.votes?.down)

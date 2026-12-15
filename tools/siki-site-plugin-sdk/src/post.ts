@@ -1,9 +1,9 @@
 // Checks shared by Siki and the SDK for plugins that write (siki.post).
 // See docs/Site_Plugin_Post_API_Plan.md §5.
 
-import { isSafeKey } from './convert'
+import { isSafeKey, isSafePostId, isSafeThreadKey } from './convert'
 import { onDomains } from './fetch'
-import type { PostResult, SitePlugin, SitePostManifest, VoteResult } from './types'
+import type { ActionResult, PostResult, SitePlugin, SitePostManifest, VoteResult } from './types'
 
 /**
  * Where siki.post and the plugin's post functions disagree: a declared kind of writing
@@ -12,10 +12,11 @@ import type { PostResult, SitePlugin, SitePostManifest, VoteResult } from './typ
 export function postHandlerProblems(post: SitePostManifest | undefined, plugin: Partial<SitePlugin> | undefined): string[] {
   const problems: string[] = []
   const handlers = plugin?.post
-  const pairs: [boolean, 'reply' | 'createThread' | 'vote', string][] = [
+  const pairs: [boolean, 'reply' | 'createThread' | 'vote' | 'runAction', string][] = [
     [!!post?.reply, 'reply', 'siki.post.reply'],
-    [!!post?.thread, 'createThread', 'siki.post.thread'],
+    [!!post?.createThread, 'createThread', 'siki.post.createThread'],
     [!!post?.votes?.length, 'vote', 'siki.post.votes'],
+    [!!post?.actions?.length, 'runAction', 'siki.post.actions'],
   ]
   for (const [declared, fn, key] of pairs) {
     const present = typeof handlers?.[fn] === 'function'
@@ -40,7 +41,7 @@ export function checkPostResult(value: unknown, domains: string[]): CheckedPostR
     case 'posted': {
       const result: PostResult = { status: 'posted' }
       if (r.postId !== undefined) {
-        if (typeof r.postId === 'string' && isSafeKey(r.postId)) result.postId = r.postId
+        if (typeof r.postId === 'string' && isSafePostId(r.postId)) result.postId = r.postId
         else warnings.push(`invalid postId ${JSON.stringify(r.postId)}`)
       }
       if (r.num !== undefined) {
@@ -49,7 +50,7 @@ export function checkPostResult(value: unknown, domains: string[]): CheckedPostR
       }
       if (r.thread !== undefined) {
         const t = r.thread
-        if (t?.type === 'thread' && typeof t.host === 'string' && onDomains(t.host, domains) && isSafeKey(String(t.board)) && isSafeKey(String(t.threadkey))) {
+        if (t?.type === 'thread' && typeof t.host === 'string' && onDomains(t.host, domains) && isSafeKey(String(t.board)) && isSafeThreadKey(String(t.threadkey))) {
           result.thread = { type: 'thread', host: t.host, board: String(t.board), threadkey: String(t.threadkey) }
         } else warnings.push('invalid thread reference')
       }
@@ -101,4 +102,26 @@ export function checkVoteResult(value: unknown, shown: number, warnings: string[
   }
   warnings.push(`invalid vote result: ${JSON.stringify(value)?.slice(0, 200)}`)
   return undefined
+}
+
+/** Longest message Siki shows after an action. */
+export const MAX_ACTION_MESSAGE = 1000
+
+/**
+ * What Siki tells the user after post.runAction: the plugin's message, or `done` when it
+ * gives none or an unusable one (with a warning), and whether to re-read the thread.
+ */
+export function checkActionResult(value: unknown, done: string, warnings: string[]): { message: string, reload: boolean } {
+  const r = value as ActionResult
+  if (!r || typeof r !== 'object' || Array.isArray(r)) {
+    if (value !== undefined) warnings.push(`invalid action result: ${JSON.stringify(value)?.slice(0, 200)}`)
+    return { message: done, reload: false }
+  }
+  let message = done
+  if (r.message !== undefined) {
+    if (typeof r.message === 'string' && r.message.trim()) message = r.message.trim().slice(0, MAX_ACTION_MESSAGE)
+    else warnings.push(`invalid action message: ${JSON.stringify(r.message)?.slice(0, 200)}`)
+  }
+  if (r.reload !== undefined && typeof r.reload !== 'boolean') warnings.push(`invalid action reload: ${JSON.stringify(r.reload)}`)
+  return { message, reload: r.reload === true }
 }

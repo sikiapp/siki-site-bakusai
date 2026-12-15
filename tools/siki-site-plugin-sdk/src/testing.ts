@@ -7,11 +7,11 @@ import { join } from 'node:path'
 import { checkRef, toDatText, toSubjectText } from './convert'
 import { siteErrors } from './errors'
 import { checkFetchRequest, checkSendRequest } from './fetch'
-import { checkPostResult, checkVoteResult } from './post'
+import { checkActionResult, checkPostResult, checkVoteResult } from './post'
 import { parseLocalDate } from './date'
 import { validateManifest, type ManifestResult } from './manifest'
 import {
-  SITE_PLUGIN_API_VERSION,
+  SITE_PLUGIN_API_LEVEL, SITE_PLUGIN_API_VERSION,
   type BoardRef, type FetchInit, type FetchResult, type PostContext, type PostDraft, type SendInit, type SiteContext,
   type SitePlugin, type SiteRef, type ThreadDraft, type ThreadFetchOptions, type ThreadPage, type ThreadRef, type ThreadRow, type VoteKind,
 } from './types'
@@ -30,6 +30,8 @@ export type TestContextOptions = {
   now?: Date | number
   /** The plugin's domains, which ctx.send may write to. */
   domains?: string[]
+  /** ctx.hostApiLevel, to test a plugin on an older Siki. Defaults to this SDK's level. */
+  hostApiLevel?: number
 }
 
 export type TestContext = PostContext & {
@@ -42,6 +44,14 @@ export type TestContext = PostContext & {
 
 const roundTrip = <T>(v: T): T => v === undefined ? v : JSON.parse(JSON.stringify(v))
 
+/** A copy of a send's init; file bytes in a multipart body stay bytes. */
+function copySend(init: SendInit): SendInit {
+  if (!Array.isArray(init.body)) return roundTrip(init)
+  const { body, ...rest } = init
+  const parts = body.map(p => 'file' in p ? { name: p.name, file: { ...p.file, data: Uint8Array.from(p.file.data) } } : { ...p })
+  return { ...roundTrip(rest), body: parts }
+}
+
 export function createTestContext(opts: TestContextOptions = {}): TestContext {
   const requests: TestContext['requests'] = []
   const sends: TestContext['sends'] = []
@@ -52,6 +62,7 @@ export function createTestContext(opts: TestContextOptions = {}): TestContext {
   return {
     plugin: opts.plugin ?? { id: 'test', version: '0.0.0' },
     hostApiVersion: SITE_PLUGIN_API_VERSION,
+    hostApiLevel: opts.hostApiLevel ?? SITE_PLUGIN_API_LEVEL,
     requests,
     sends,
     logs,
@@ -74,7 +85,7 @@ export function createTestContext(opts: TestContextOptions = {}): TestContext {
       let host = ''
       try { host = new URL(url).hostname } catch { /* checkSendRequest reports it */ }
       checkSendRequest(url, init, opts.domains ?? [host])
-      sends.push({ url, init: roundTrip(init) })
+      sends.push({ url, init: copySend(init) })
       return answer(routes[`${init.method} ${url}`] ?? routes[url], url, init)
     },
   }
@@ -138,4 +149,15 @@ export async function runVote(plugin: SitePlugin, ref: ThreadRef, kind: VoteKind
   const warnings: string[] = []
   const count = checkVoteResult(await plugin.post.vote(ref, kind, ctx), shown, warnings)
   return { count, warnings }
+}
+
+/**
+ * Runs post.runAction; `message` is what Siki would show (`done` when the plugin gives
+ * none) and `reload` whether it would re-read the thread.
+ */
+export async function runAction(plugin: SitePlugin, action: string, ref: ThreadRef, ctx: TestContext, done = '完了しました') {
+  if (!plugin.post?.runAction) throw new Error('the plugin has no post.runAction')
+  const warnings: string[] = []
+  const result = checkActionResult(await plugin.post.runAction(action, ref, ctx), done, warnings)
+  return { ...result, warnings }
 }

@@ -56,7 +56,7 @@ const range = (from: number, to: number) => Array.from({ length: Math.max(0, to 
 test('package.json is a valid manifest that writes replies and threads', () => {
   assert.deepEqual(readManifest(join(__dirname, '..')).errors, [])
   assert.deepEqual(domains, ['bakusai.com'])
-  assert.deepEqual(manifest?.post, { reply: true, thread: true })
+  assert.deepEqual(manifest?.post, { reply: true, createThread: true })
   assert.deepEqual(manifest?.thread, { partial: true }, 'long threads load as the reader scrolls')
   assert.equal(manifest?.login?.[0].url, 'https://bakusai.com/auth/login/')
 })

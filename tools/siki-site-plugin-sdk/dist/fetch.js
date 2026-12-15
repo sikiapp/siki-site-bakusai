@@ -22,6 +22,35 @@ function checkFetchRequest(url, init = {}) {
     }
   };
 }
+// A Uint8Array (or Buffer) from any realm.
+const isBytes = v => Object.prototype.toString.call(v) === '[object Uint8Array]';
+
+/** Parts of a multipart body as checked: unique names, string values, files with bytes. */
+function checkParts(body, encoding) {
+  if (!/^utf-?8$/i.test(encoding)) throw new TypeError('ctx.send sends a multipart body in utf8 only');
+  const names = new Set();
+  return body.map((p, i) => {
+    if (!p || typeof p !== 'object' || typeof p.name !== 'string' || !p.name) throw new TypeError(`ctx.send multipart part ${i} needs a name`);
+    if (names.has(p.name)) throw new TypeError(`ctx.send multipart part name "${p.name}" is used twice`);
+    names.add(p.name);
+    if (typeof p.value === 'string' && p.file === undefined) return {
+      name: p.name,
+      value: p.value
+    };
+    const f = p.file;
+    if (p.value === undefined && f && typeof f.name === 'string' && typeof f.type === 'string' && isBytes(f.data)) {
+      return {
+        name: p.name,
+        file: {
+          name: f.name,
+          type: f.type,
+          data: f.data
+        }
+      };
+    }
+    throw new TypeError(`ctx.send multipart part "${p.name}" must have a string value or a file`);
+  });
+}
 const SEND_METHODS = ['GET', 'POST', 'PUT', 'DELETE'];
 
 /** True when `host` is one of `domains` or under one. */
@@ -32,8 +61,8 @@ function onDomains(host, domains) {
 
 /**
  * The rules ctx.send applies in Siki and in the SDK test context: https or http to a host
- * on the plugin's domains, GET / POST / PUT / DELETE, and a string or string-valued form
- * body. Throws TypeError otherwise.
+ * on the plugin's domains, GET / POST / PUT / DELETE, and a string, string-valued form or
+ * multipart body. Throws TypeError otherwise.
  */
 function checkSendRequest(url, init, domains) {
   const method = init?.method;
@@ -54,9 +83,9 @@ function checkSendRequest(url, init, domains) {
     }
   };
   const body = init.body;
-  if (typeof body === 'string') checked.text = body;else if (body !== undefined) {
-    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.values(body).some(v => typeof v !== 'string')) {
-      throw new TypeError('ctx.send body must be a string or an object of strings');
+  if (typeof body === 'string') checked.text = body;else if (Array.isArray(body)) checked.parts = checkParts(body, checked.encoding);else if (body !== undefined) {
+    if (!body || typeof body !== 'object' || Object.values(body).some(v => typeof v !== 'string')) {
+      throw new TypeError('ctx.send body must be a string, an object of strings or multipart parts');
     }
     checked.form = {
       ...body

@@ -5,6 +5,7 @@ Object.defineProperty(exports, "__esModule", {
 });
 exports.createTestContext = createTestContext;
 exports.readManifest = readManifest;
+exports.runAction = runAction;
 exports.runCreateThread = runCreateThread;
 exports.runReply = runReply;
 exports.runResolveUrl = runResolveUrl;
@@ -26,6 +27,28 @@ var _types = require("./types");
 /** A route answers ctx.fetch and ctx.send; a key "POST https://…" answers only that method of ctx.send. */
 
 const roundTrip = v => v === undefined ? v : JSON.parse(JSON.stringify(v));
+
+/** A copy of a send's init; file bytes in a multipart body stay bytes. */
+function copySend(init) {
+  if (!Array.isArray(init.body)) return roundTrip(init);
+  const {
+    body,
+    ...rest
+  } = init;
+  const parts = body.map(p => 'file' in p ? {
+    name: p.name,
+    file: {
+      ...p.file,
+      data: Uint8Array.from(p.file.data)
+    }
+  } : {
+    ...p
+  });
+  return {
+    ...roundTrip(rest),
+    body: parts
+  };
+}
 function createTestContext(opts = {}) {
   const requests = [];
   const sends = [];
@@ -44,6 +67,7 @@ function createTestContext(opts = {}) {
       version: '0.0.0'
     },
     hostApiVersion: _types.SITE_PLUGIN_API_VERSION,
+    hostApiLevel: opts.hostApiLevel ?? _types.SITE_PLUGIN_API_LEVEL,
     requests,
     sends,
     logs,
@@ -86,7 +110,7 @@ function createTestContext(opts = {}) {
       (0, _fetch.checkSendRequest)(url, init, opts.domains ?? [host]);
       sends.push({
         url,
-        init: roundTrip(init)
+        init: copySend(init)
       });
       return answer(routes[`${init.method} ${url}`] ?? routes[url], url, init);
     }
@@ -187,6 +211,20 @@ async function runVote(plugin, ref, kind, ctx, shown = 0) {
   const count = (0, _post.checkVoteResult)(await plugin.post.vote(ref, kind, ctx), shown, warnings);
   return {
     count,
+    warnings
+  };
+}
+
+/**
+ * Runs post.runAction; `message` is what Siki would show (`done` when the plugin gives
+ * none) and `reload` whether it would re-read the thread.
+ */
+async function runAction(plugin, action, ref, ctx, done = '完了しました') {
+  if (!plugin.post?.runAction) throw new Error('the plugin has no post.runAction');
+  const warnings = [];
+  const result = (0, _post.checkActionResult)(await plugin.post.runAction(action, ref, ctx), done, warnings);
+  return {
+    ...result,
     warnings
   };
 }

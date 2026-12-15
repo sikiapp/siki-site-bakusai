@@ -1,7 +1,16 @@
-// Contract between Siki and an external read-only site plugin (apiVersion 1).
-// See docs/Site_Plugin_V1_Plan.md §5.
+// Contract between Siki and an external site plugin (apiVersion 1): reading, and the
+// writing a plugin declares in siki.post. See docs/Site_Plugin_V1_Plan.md §5 and
+// docs/Site_Plugin_Post_API_Plan.md §5.
 
+/** Raised only by a change that breaks existing plugins. */
 export const SITE_PLUGIN_API_VERSION = 1
+/**
+ * Raised by one with each release that adds to apiVersion 1 (a manifest key, a ctx
+ * member, a field Siki passes or reads). A plugin that needs an addition declares the
+ * level in siki.apiLevel; Siki below that level does not load it. See
+ * docs/Site_Plugin_V1_Plan.md §7.3.
+ */
+export const SITE_PLUGIN_API_LEVEL = 1
 
 export type BoardRef = { type: 'board', host: string, board: string }
 /**
@@ -68,6 +77,12 @@ export type ThreadFetchOptions = {
    * counts the not-loaded positions too: it is the thread's last known total.
    */
   loaded?: PostRange[]
+  /**
+   * Windowed threads (siki.thread.window) only, when posts are stored. The 1-based
+   * number of the oldest post the log keeps (the start of the window). Absent on the
+   * first open; Siki drops any posts numbered before it.
+   */
+  first?: number
 }
 
 /** Post numbers from..to, 1-based and inclusive. */
@@ -90,7 +105,7 @@ export type Post = {
   deleted?: boolean
   /**
    * The site's own id for the post, for sites whose posts are not numbered 1, 2, 3…:
-   * [A-Za-z0-9_.-], at most 128 characters. Siki links to the post with it (buildUrl
+   * [A-Za-z0-9_.+/=-], at most 128 characters. Siki links to the post with it (buildUrl
    * receives it as ThreadRef.postId) and jumps to it when a URL names it.
    */
   postId?: string
@@ -99,7 +114,7 @@ export type Post = {
 }
 
 export type ThreadPage = {
-  /** Kept from stored data when absent. Applied through post 1 only. */
+  /** Kept from stored data when absent. Applied through post 1, or directly for windowed threads. */
   title?: string
   /** May be partial: posts go to their number's position and stored posts fill the gaps. */
   posts: Post[]
@@ -141,9 +156,21 @@ export interface SiteLogger {
   error(...args: unknown[]): void
 }
 
+export type BrowserErrorOptions = {
+  /** https URL prefix on siki.domains; reaching it in the browser closes the pane and reloads. */
+  done?: string
+  /** Shown until the user finishes in the browser. */
+  message?: string
+}
+
 export interface SiteContext {
   plugin: { id: string, version: string }
   hostApiVersion: number
+  /**
+   * The additions to apiVersion 1 this Siki has (SITE_PLUGIN_API_LEVEL). Never below the
+   * plugin's siki.apiLevel; check it before using a later addition without declaring it.
+   */
+  hostApiLevel: number
   fetch(url: string, init?: FetchInit): Promise<FetchResult>
   store: SiteStore
   log: SiteLogger
@@ -158,6 +185,11 @@ export interface SiteContext {
     gone(message?: string): Error
     /** Nothing changed since the last fetch (HTTP 304). */
     unchanged(): Error
+    /**
+     * The user must finish a step in Siki's browser first (such as voting to view a thread).
+     * `url` and optional `opts.done` must be https URLs on one of siki.domains.
+     */
+    browser(url: string, opts?: BrowserErrorOptions): Error
   }
 }
 
@@ -166,14 +198,41 @@ export type SitePostManifest = {
   /** Replies to a thread (post.reply). */
   reply?: boolean
   /** New threads on a board (post.createThread). */
-  thread?: boolean
+  createThread?: boolean
   /** Rating buttons for posts (post.vote). */
   votes?: VoteKind[]
+  /** An image may go with a reply or a new thread (PostDraft.files). */
+  files?: SitePostFiles
+  /** Shows the delete-password control in the post form (PostDraft.deletePassword). */
+  deletePassword?: boolean
+  /** The site's own operations on a post, listed in the post's menu (post.runAction). */
+  actions?: SiteAction[]
   /** Seconds Siki waits before the next post to this site. */
   waitSeconds?: number
 }
 
 export type VoteKind = 'up' | 'down'
+
+/** The images the post form accepts. Siki checks a file against these before posting. */
+export type SitePostFiles = {
+  /** Of image/jpeg, image/png, image/gif and image/webp; Siki tells them by their content. */
+  types: string[]
+  /** Largest file, in bytes. */
+  maxBytes: number
+}
+
+/** An operation on a post, such as reporting it. */
+export type SiteAction = {
+  /** Passed to post.runAction. [a-z0-9][a-z0-9_-]{0,39}. */
+  id: string
+  /** Menu item, at most 20 characters. */
+  label: string
+  /** Asked before the operation runs; without it the operation runs at once. At most 200 characters. */
+  confirm?: string
+}
+
+/** An attached file's content; plugins never see its path. */
+export type PostFile = { name: string, type: string, data: Uint8Array }
 
 /** What the user wrote in the post form. */
 export type PostDraft = {
@@ -188,6 +247,10 @@ export type PostDraft = {
   knownPostIds?: (string | undefined)[]
   /** True when the user chose to post after the site asked for confirmation. */
   confirmed: boolean
+  /** The attached image, for plugins that declare siki.post.files: at most one, already checked against it. */
+  files?: PostFile[]
+  /** The delete password set in the post form, for plugins that declare siki.post.deletePassword. */
+  deletePassword?: string
 }
 
 export type ThreadDraft = PostDraft & { subject: string }
@@ -214,11 +277,24 @@ export type PostResult =
  */
 export type VoteResult = { count?: number }
 
+/**
+ * What Siki tells the user after post.runAction: message (plain text) in a dialog, and
+ * reload re-reads the thread. Without a message Siki says the operation was done.
+ * Failures throw.
+ */
+export type ActionResult = { message?: string, reload?: boolean }
+
+/** A part of a multipart/form-data body. Names must be unique. */
+export type MultipartPart = { name: string, value: string } | { name: string, file: PostFile }
+
 export type SendInit = {
   method: 'GET' | 'POST' | 'PUT' | 'DELETE'
   headers?: Record<string, string>
-  /** A string is sent as is; an object as application/x-www-form-urlencoded. */
-  body?: string | Record<string, string>
+  /**
+   * A string is sent as is; an object as application/x-www-form-urlencoded; an array of
+   * parts as multipart/form-data (utf8 only).
+   */
+  body?: string | Record<string, string> | MultipartPart[]
   /** Encoding of a form body and of the response, such as 'utf8' or 'cp932'. Defaults to 'utf8'. */
   encoding?: string
 }
@@ -237,6 +313,11 @@ export interface SitePostHandlers {
   createThread?(ref: BoardRef, draft: ThreadDraft, ctx: PostContext): Promise<PostResult>
   /** ref.res is the post's number and ref.postId its stored id, if any. Throws on failure. */
   vote?(ref: ThreadRef, kind: VoteKind, ctx: PostContext): Promise<VoteResult>
+  /**
+   * Runs one of siki.post.actions on a post. ref.res is the post's number and ref.postId
+   * its stored id, if any. Throws on failure.
+   */
+  runAction?(action: string, ref: ThreadRef, ctx: PostContext): Promise<ActionResult>
 }
 
 export interface SitePlugin {
@@ -258,7 +339,10 @@ export interface SitePlugin {
 export type SiteLogin = {
   /** Shown in the menu and the sign-in state. */
   label: string
-  /** https URL on one of the plugin's domains. */
+  /**
+   * https URL on one of the plugin's domains, or on the same registrable domain as one
+   * of them (account.example.com for bbs.example.com).
+   */
   url: string
   /** Name of a cookie that is set while signed in; Siki shows the sign-in state from it. */
   cookie?: string
@@ -269,6 +353,8 @@ export type SiteLogin = {
 export type SitePluginManifest = {
   id: string
   apiVersion: number
+  /** siki.apiLevel: the additions to apiVersion the plugin needs. Defaults to 1. */
+  apiLevel: number
   title: string
   description?: string
   domains: string[]
@@ -283,6 +369,14 @@ export type SitePluginManifest = {
   thread?: SiteThreadManifest
 }
 
+/** siki.thread.window: keep only the newest rows of a very long thread. */
+export type SiteThreadWindow = {
+  /** Rows kept after moving the window (500 to 20000). */
+  size: number
+  /** Rows moved at a time, aligning the start of the window (100 to size). */
+  step: number
+}
+
 /** siki.thread: how the plugin reads threads. */
 export type SiteThreadManifest = {
   /**
@@ -291,4 +385,9 @@ export type SiteThreadManifest = {
    * posts have numbers of their own: numberPosts cannot number a part.
    */
   partial?: boolean
+  /**
+   * Keep only the newest posts instead of every position from 1. Requires partial: true.
+   * Siki drops posts before the window and passes its start as ThreadFetchOptions.first.
+   */
+  window?: SiteThreadWindow
 }
