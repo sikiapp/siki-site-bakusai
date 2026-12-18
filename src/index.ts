@@ -19,7 +19,7 @@
 import type {
   BoardInfo, BoardRef, FetchResult, Post, PostContext, PostDraft, PostResult, SiteContext, SitePlugin,
   SiteRef, ThreadDraft, ThreadFetchOptions, ThreadListOptions, ThreadListPage, ThreadPage, ThreadRef, ThreadRow,
-} from 'siki-site-plugin-sdk'
+} from '@romtenma/siki-site-plugin-sdk'
 
 export const HOST = 'bakusai.com'
 const ORIGIN = `https://${HOST}`

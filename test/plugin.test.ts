@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { createTestContext, readManifest, runCreateThread, runReply, runResolveUrl, runThread, runThreadList } from 'siki-site-plugin-sdk/testing'
+import { createTestContext, readManifest, runCreateThread, runReply, runResolveUrl, runThread, runThreadList } from '@romtenma/siki-site-plugin-sdk/testing'
 import plugin, { bodyHtml, boardPageUrl, DONE_URL, lastPage, nextListPage, PAGE_SIZE, pageOf, pagePosts, setPageGap, threadPageUrl, toSiteAnchors } from '../src/index'
 
 // Pages are built here in the shape of bakusai.com's PC pages (December 2026) rather than
