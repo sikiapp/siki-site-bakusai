@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { createTestContext, readManifest, runCreateThread, runReply, runResolveUrl, runThread, runThreadList } from 'siki-site-plugin-sdk/testing'
-import plugin, { BOARD_PAGES, bodyHtml, boardPageUrl, DONE_URL, lastPage, PAGE_SIZE, pageOf, pagePosts, setPageGap, threadPageUrl, toSiteAnchors } from '../src/index'
+import plugin, { bodyHtml, boardPageUrl, DONE_URL, lastPage, nextListPage, PAGE_SIZE, pageOf, pagePosts, setPageGap, threadPageUrl, toSiteAnchors } from '../src/index'
 
 // Pages are built here in the shape of bakusai.com's PC pages (December 2026) rather than
 // copied, so the tests hold no one's posts.
@@ -83,30 +83,43 @@ test('boards, threads and posts resolve to the built-in keys, and URLs are rebui
   assert.equal(threadPageUrl(thread, 3), `${O}/thr_res/acode=1/ctgid=104/bid=523/tid=13657414/tp=1/ttgid=1/p=3/rw=1/`)
 })
 
-test('thread lists read both layouts on three pages, counting the top post', async () => {
+test('thread lists read both layouts a page at a time, counting the top post; 次のページ continues the list', async () => {
   const pictures = `<title>🚨事件・事故ニュース掲示板｜爆サイ.com東京版</title><div id="threadListField"><div class="thr_list" id="imgThreadList">
  <div class="img_thlist"><table><tr><th><div class="thr_title"><a href="/thr_res/acode=3/ctgid=104/bid=523/tid=101/tp=2/" title="記事 &amp; 一"><span>記事 &amp; 一</span></a></div></th></tr>
  <tr><td class="img_list"><img class="ofi" src="https://img2.bakusai.com/m/imagebbs/_nosync/9/9/1/240.jpeg"></td></tr>
  <tr><td> 5分前 <span class="chart_count_area"><span><span class="chart_balloon ballchaposi_img">閲覧数</span></span><span>6807</span></span>
  <span class="comment_count_area"><span class="thrimg_comment_space"><i></i><span class="comment_balloon ballcomposi_img">レス数</span></span><span>580</span></span></td></tr></table></div>
  <div class="img_thlist"><table><tr><th><a href="/thr_res/acode=3/ctgid=104/bid=523/tid=102/tp=2/" title="記事二"></a></th></tr><tr><td> 04/29 <span class="comment_count_area"><span><span class="comment_balloon">レス数</span></span><span>0</span></span></td></tr></table></div>
-</div></div><div class="paging"><a href="/thr_res/acode=3/ctgid=104/bid=523/tid=999/">次のページ</a></div>`
+</div></div><div class="paging_nex_res_and_button"><a href="/thr_tl/acode=1/ctgid=104/bid=523/p=3/"><span class="paging_next_btn">次のページ</span><span class="paging_next_res">次の記事</span></a></div><div class="paging"><span class="paging_number">2</span><span class="paging_nextlink"><a href="/thr_tl/acode=1/ctgid=104/bid=523/p=3/"><img alt="次"></a></span></div>`
   const text = `<div id="thrListWrap"><div id="thrListInner" class="thrListType "><ul>
  <li data-tid="103"><span class="thrNumber">31</span><a href="/thr_res/acode=3/ctgid=104/bid=523/tid=103/tp=2/" class="thr_status_icon" title="【NHK】番組 421">【NHK】番組 421</a>
  <span class="thrListContent"><span class="thr-posted-ago">2時間前 </span><span class="chart_count_area"><span class="chart_balloon newslis_count">閲覧数</span><span>9806</span></span>
  <span class="comment_count_area newslis_count"><span class="thrlis_comment_space"><i></i><span class="comment_balloon newslis_count">レス数</span></span><span>965</span></span></span></li>
  <li data-tid="101"><a href="/thr_res/acode=3/ctgid=104/bid=523/tid=101/tp=2/" title="記事 &amp; 一">記事 &amp; 一</a><span>2026/11/28</span></li>
-</ul></div></div><div class="paging_nex_res_and_button"></div>`
-  const ctx = createTestContext({ now: NOW, routes: { [boardPageUrl(board, 1)]: pictures, [boardPageUrl(board, 2)]: text, [boardPageUrl(board, 3)]: '<html></html>' } })
-  const { rows, warnings } = await runThreadList(plugin, board, ctx)
-  assert.deepEqual(warnings, [])
-  assert.equal(BOARD_PAGES, 3)
-  assert.deepEqual(ctx.requests.map(r => r.url), [1, 2, 3].map(p => boardPageUrl(board, p)), 'one page at a time')
-  assert.deepEqual(rows.map(r => [r.threadkey, r.title, r.resCount]), [['101', '記事 & 一', 581], ['102', '記事二', 1], ['103', '【NHK】番組 421', 966]])
-  assert.equal(rows[0].updatedAt, NOW.getTime() - 5 * 60000)
-  assert.equal(rows[0].thumbnail, 'https://img2.bakusai.com/m/imagebbs/_nosync/9/9/1/240.jpeg')
-  assert.equal(rows[1].updatedAt, new Date(2026, 3, 29).getTime())
-  assert.equal(rows[2].updatedAt, NOW.getTime() - 2 * 3600000)
+</ul></div></div><div class="paging"><span class="paging_number">3</span><span class="paging_nextlink"><a href="/thr_tl/acode=1/ctgid=104/bid=523/p=4/"><img alt="次"></a></span></div>`
+  const ctx = createTestContext({ now: NOW, routes: { [boardPageUrl(board, 1)]: pictures, [boardPageUrl(board, 3)]: text } })
+  const first = await runThreadList(plugin, board, ctx)
+  assert.deepEqual(first.warnings, [])
+  assert.deepEqual(ctx.requests.map(r => r.url), [boardPageUrl(board, 1)], 'an update reads the first page')
+  assert.deepEqual(first.rows.map(r => [r.threadkey, r.title, r.resCount]), [['101', '記事 & 一', 581], ['102', '記事二', 1]])
+  assert.equal(first.next, '3', 'the 次のページ link: the site numbers the first page 2')
+  assert.equal(first.rows[0].updatedAt, NOW.getTime() - 5 * 60000)
+  assert.equal(first.rows[0].thumbnail, 'https://img2.bakusai.com/m/imagebbs/_nosync/9/9/1/240.jpeg')
+  assert.equal(first.rows[1].updatedAt, new Date(2026, 3, 29).getTime())
+
+  const rest = await runThreadList(plugin, board, ctx, first.next)
+  assert.deepEqual(rest.warnings, [])
+  assert.equal(ctx.requests.at(-1)!.url, boardPageUrl(board, 3))
+  assert.deepEqual(rest.rows.map(r => [r.threadkey, r.title, r.resCount]), [['103', '【NHK】番組 421', 966], ['101', '記事 & 一', 1]])
+  assert.equal(rest.rows[0].updatedAt, NOW.getTime() - 2 * 3600000)
+  assert.equal(rest.next, '4')
+
+  // A link that does not go further ends the list, as does a page without one.
+  assert.equal(nextListPage(pictures, 3), undefined)
+  assert.equal(nextListPage('<div id="thrListInner"></div>', 1), undefined)
+  await assert.rejects(plugin.getThreadList(board, ctx, { cursor: '1' }), /invalid list page/)
+  const failing = createTestContext({ routes: { [boardPageUrl(board, 1)]: pictures } })
+  await assert.rejects(plugin.getThreadList(board, failing, { cursor: '3' }), /HTTP 404/, 'a later page that fails is an error, not the end')
 
   const info = await plugin.getBoardInfo!(board, ctx)
   assert.deepEqual(info, { noname: '匿名さん', threadLimit: 1001, title: '🚨事件・事故ニュース' })

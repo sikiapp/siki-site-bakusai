@@ -23,13 +23,34 @@ const SITE_PLUGIN_API_LEVEL = exports.SITE_PLUGIN_API_LEVEL = 1;
  * that post (Post.postId), for URLs that name a post by id rather than by number.
  */
 
+/**
+ * A part of a board's thread list, for sites that list their threads over several pages.
+ * Siki shows "続きを読む" at the end of the list while `next` is set, and adds the
+ * threads the continuation returns after the ones it has. See
+ * docs/Site_Plugin_Board_Paging_Plan.md.
+ */
+
 /** Post numbers from..to, 1-based and inclusive. */
+
+/** A page of a board's past-log listing the reader can pick, such as a year. */
+
+/** One page of a board's past-log listing (getArchive). */
 
 /** What a plugin can write, declared in package.json as siki.post. */
 
-/** The images the post form accepts. Siki checks a file against these before posting. */
+/** siki.post.drawing: the canvas size, each 16 to 2000 pixels. */
+
+/**
+ * siki.post.quote. `reply` is the text the reply item puts in the form, with exactly one
+ * of {num} (the post's number as shown) or {postId} (Post.postId). `line` starts each
+ * quoted line. Both at most 20 characters, on one line.
+ */
+
+/** The files the post form accepts. Siki checks a file against these before posting. */
 
 /** An operation on a post, such as reporting it. */
+
+/** What the user gave for an action, as its SiteAction declares. */
 
 /** An attached file's content; plugins never see its path. */
 
@@ -49,6 +70,33 @@ const SITE_PLUGIN_API_LEVEL = exports.SITE_PLUGIN_API_LEVEL = 1;
 /** A part of a multipart/form-data body. Names must be unique. */
 
 /** The context the post functions receive. */
+
+/** A built-in interpreter a patch plugin (siki.type "patch") may change. */
+
+/** The communication a patch plugin replaces: the board list, the dat, the post request. */
+
+/**
+ * siki.patch, for siki.type "patch": the plugin replaces only the requests of built-in
+ * interpreters; the built-in still parses, signs in and posts. See
+ * docs/Site_Plugin_5ch_Patch_Plan.md §4.1.
+ */
+
+/**
+ * The board list request (lastmodify.txt or subject.txt). Return null to let the
+ * built-in read it.
+ */
+
+/** The dat request. Return null to let the built-in read it. */
+
+/**
+ * The post the built-in is about to send to bbs.cgi. Return changes, or null to send
+ * it as it is. Siki sends it; the built-in reads the answer.
+ */
+
+/**
+ * What a patch plugin exports: one function for each part in siki.patch.parts. Each
+ * returns null to leave the request to the built-in; a throw does the same, with a warning.
+ */
 
 /**
  * A sign-in page for a site that serves readers only when signed in. Siki lists it in the

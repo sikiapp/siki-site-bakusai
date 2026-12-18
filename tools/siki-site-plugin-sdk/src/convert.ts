@@ -1,7 +1,8 @@
 // Pure conversion from plugin results to the dat / subject.txt lines Siki parses.
 // Siki and the SDK test helpers share this module. See docs/Site_Plugin_V1_Plan.md §6.
 
-import { Post, SiteRef, ThreadPage, ThreadRow } from './types'
+import { POST_ANCHOR_RE } from './anchor'
+import { ArchivePage, ArchiveRange, Post, SiteRef, ThreadListPage, ThreadPage, ThreadRow } from './types'
 
 export type Converted = { text: string, warnings: string[] }
 
@@ -78,6 +79,30 @@ function httpUrl(value: unknown): string | undefined {
   } catch { }
 }
 
+/** The longest ThreadListPage.next Siki keeps. */
+export const THREAD_LIST_NEXT_MAX = 1000
+
+export type CheckedThreadList = { rows: ThreadRow[], next?: string, warnings: string[] }
+
+/**
+ * The rows and the continuation of what getThreadList returned: an array of rows, or a
+ * ThreadListPage. A `next` Siki cannot keep is dropped with a warning, which ends the list.
+ */
+export function checkThreadList(value: ThreadRow[] | ThreadListPage): CheckedThreadList {
+  if (Array.isArray(value)) return { rows: value, warnings: [] }
+  if (!value || typeof value !== 'object' || !Array.isArray(value.threads)) {
+    return { rows: [], warnings: ['getThreadList did not return an array or { threads }'] }
+  }
+  const warnings: string[] = []
+  let next: string | undefined
+  if (value.next !== undefined) {
+    if (typeof value.next !== 'string' || !value.next || value.next.length > THREAD_LIST_NEXT_MAX) {
+      warnings.push(`next must be a string of 1 to ${THREAD_LIST_NEXT_MAX} characters`)
+    } else next = value.next
+  }
+  return { rows: value.threads, next, warnings }
+}
+
 export function toSubjectText(rows: ThreadRow[]): Converted {
   const warnings: string[] = []
   const lines: string[] = []
@@ -113,18 +138,55 @@ export function formatDateText(ms: number): string {
 
 /**
  * Columns of a dat line, in order; the adapter's dsv_thread_header matches it. The
- * timestamp and seq columns are optional; Siki ignores an empty timestamp column.
+ * columns after title are optional; Siki ignores an empty timestamp column.
  */
-export const THREAD_COLUMNS = ['num', 'namew', 'mail', 'dateid', 'body', 'title', 'timestamp', 'seq', 'good', 'bad']
+export const THREAD_COLUMNS = ['num', 'namew', 'mail', 'dateid', 'body', 'title', 'timestamp', 'seq', 'good', 'bad', 'host', 'sub', 'del', 'lname', 'lvl', 'publisher']
+
+/** host, sub, del, lname, lvl and publisher: written only when one of them is set. */
+const THREAD_TAIL_COLUMNS = 6
+
+/**
+ * The marker the adapter's anchor_seq reads: postAnchor marks become this, so ThreadBase
+ * records the reply (anchor_an) as it does for built-in sites' anchors.
+ */
+export const POST_ANCHOR_CLASS = 'class="res-anc" data-ref="siki"'
+
+function anchorsOf(body: string, num: number): string {
+  return body.replace(POST_ANCHOR_RE, (_all, n: string, html: string) => {
+    const target = parseInt(n, 10)
+    const text = html.replace(/<[^>]*>/g, '')
+    return target >= 1 && target < num ? `<anchor ${POST_ANCHOR_CLASS} data-anc="${target - 1}">${text}</anchor>` : text
+  })
+}
+
+/** True when a post's host names a machine (a host name or an IP address), so the thread shows posters' hosts. */
+export function isShownHost(host: unknown): boolean {
+  return typeof host === 'string' && /[.:]/.test(host)
+}
 
 const voteCount = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? Math.floor(n) : undefined)
 
-function datLine(post: Post, title: string | undefined, warnings: string[]): string {
+/** Post.level as the lname and lvl columns; both empty when it is absent or unusable. */
+function levelColumns(post: Post, warnings: string[]): [string, number | ''] {
+  const level = post.level
+  if (level === undefined) return ['', '']
+  const label = level && typeof level.label === 'string' ? escapeText(level.label).trim() : ''
+  if (!label) {
+    warnings.push(`post ${post.num}: level.label must be text`)
+    return ['', '']
+  }
+  if (level.value === undefined) return [label, '']
+  if (Number.isInteger(level.value) && level.value >= 0) return [label, level.value]
+  warnings.push(`post ${post.num}: level.value must be a whole number from 0`)
+  return [label, '']
+}
+
+function datLine(post: Post, title: string | undefined, author: string | undefined, warnings: string[]): string {
   const postedAt = typeof post.postedAt === 'number' && Number.isFinite(post.postedAt) ? post.postedAt : undefined
   const date = post.dateText ?? (postedAt !== undefined ? formatDateText(postedAt) : '')
   const dateid = post.id && !post.deleted ? `${date} ID:${post.id}`.trim() : date
   const fields: (string | number)[] = [
-    post.num, escapeField(post.name), escapeField(post.mail), escapeField(dateid), escapeField(post.body),
+    post.num, escapeField(post.name), escapeField(post.mail), escapeField(dateid), escapeField(anchorsOf(String(post.body ?? ''), post.num)),
     post.num === 1 ? escapeText(title ?? '') : '',
   ]
   let postId: string | undefined
@@ -137,6 +199,15 @@ function datLine(post: Post, title: string | undefined, warnings: string[]): str
   if (postedAt !== undefined || postId !== undefined || votes) fields.push(postedAt ?? '')
   if (postId !== undefined || votes) fields.push(postId ?? '')
   if (votes) fields.push(up ?? '', down ?? '')
+  const host = typeof post.host === 'string' ? escapeText(post.host).trim() : ''
+  const subject = typeof post.subject === 'string' ? escapeText(post.subject).trim() : ''
+  const publisher = post.num === 1 && typeof author === 'string' ? escapeText(author).trim() : ''
+  const tail: (string | number)[] = [host, subject, post.isolated === true ? 'del' : '', ...levelColumns(post, warnings), publisher]
+  while (tail.length && tail[tail.length - 1] === '') tail.pop()
+  if (tail.length) {
+    while (fields.length < THREAD_COLUMNS.length - THREAD_TAIL_COLUMNS) fields.push('')
+    fields.push(...tail)
+  }
   return fields.join('<>')
 }
 
@@ -164,7 +235,7 @@ export function toDatText(page: ThreadPage): Converted {
   const lines: string[] = []
   for (let n = first; n <= last; n++) {
     const post = byNum.get(n)
-    lines.push(post ? datLine(post, page.title, warnings) : '')
+    lines.push(post ? datLine(post, page.title, page.author, warnings) : '')
   }
   const prefix = first > 1 ? `%%IDX_OFFSET=${first - 1}%%` : ''
   return { text: prefix + lines.join('\n'), warnings }
@@ -187,4 +258,95 @@ export function threadTotal(page: ThreadPage, warnings: string[] = []): number |
   }
   if (total < highest) warnings.push(`total ${total} is less than post ${highest}`)
   return Math.max(total, highest) || undefined
+}
+
+/** ThreadPage.cursor's longest accepted length. */
+export const CURSOR_MAX = 1024
+
+/**
+ * The cursor Siki keeps from a getThread result: undefined when the result has none (the
+ * stored cursor stays), '' to clear it. An unusable value is dropped with a warning and
+ * clears the stored one, since the plugin meant to replace it.
+ */
+export function threadCursor(page: ThreadPage, warnings: string[] = []): string | undefined {
+  const cursor = page?.cursor
+  if (cursor === undefined) return undefined
+  if (typeof cursor !== 'string' || cursor.length > CURSOR_MAX) {
+    warnings.push(typeof cursor === 'string' ? `cursor is longer than ${CURSOR_MAX} characters` : `invalid cursor ${JSON.stringify(cursor)}`)
+    return ''
+  }
+  return cursor
+}
+
+/** Longest ThreadPage.noname. */
+export const NONAME_MAX = 100
+
+/**
+ * ThreadPage.noname as Siki keeps it with the thread: undefined when absent (the stored
+ * name stays), '' to clear it, else the name on one line. An unusable value is dropped
+ * with a warning and the stored name stays.
+ */
+export function threadNoname(page: ThreadPage, warnings: string[] = []): string | undefined {
+  const noname = page?.noname
+  if (noname === undefined) return undefined
+  if (typeof noname !== 'string') {
+    warnings.push(`invalid noname ${JSON.stringify(noname)}`)
+    return undefined
+  }
+  const name = noname.replace(/[\r\n]+/g, ' ').trim()
+  if (name.length > NONAME_MAX) {
+    warnings.push(`noname is longer than ${NONAME_MAX} characters`)
+    return undefined
+  }
+  return name
+}
+
+export type CheckedArchive = {
+  page: number
+  ranges: ArchiveRange[]
+  threads: { threadkey: string, title: string, resCount: number, url?: string }[]
+  warnings: string[]
+}
+
+const isPageNumber = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 0
+
+/**
+ * A getArchive result as Siki uses it: unusable ranges and threads are dropped with a
+ * warning, and the page defaults to the one asked for.
+ */
+export function checkArchivePage(value: ArchivePage, requested: number): CheckedArchive {
+  const warnings: string[] = []
+  if (!value || typeof value !== 'object') return { page: requested, ranges: [], threads: [], warnings: ['getArchive did not return an object'] }
+  let page = requested
+  if (value.page !== undefined) {
+    if (isPageNumber(value.page)) page = value.page
+    else warnings.push(`invalid page ${JSON.stringify(value.page)}`)
+  }
+  const ranges: ArchiveRange[] = []
+  const seen = new Set<number>()
+  if (!Array.isArray(value.ranges)) warnings.push('ranges is not an array')
+  else value.ranges.forEach((r, i) => {
+    const label = typeof r?.label === 'string' ? r.label.replace(/[\r\n]+/g, ' ').trim() : ''
+    if (!isPageNumber(r?.page)) return warnings.push(`range ${i}: invalid page ${JSON.stringify(r?.page)}`)
+    if (!label || label.length > 100) return warnings.push(`range ${i}: label must be 1 to 100 characters`)
+    if (seen.has(r.page)) return warnings.push(`range ${i}: duplicate page ${r.page}`)
+    seen.add(r.page)
+    ranges.push({ page: r.page, label })
+  })
+  if (ranges.length && !seen.has(page)) warnings.push(`page ${page} is not one of the ranges`)
+  const threads: CheckedArchive['threads'] = []
+  if (!Array.isArray(value.threads)) warnings.push('threads is not an array')
+  else value.threads.forEach((row, i) => {
+    if (!isSafeThreadKey(row?.threadkey)) return warnings.push(`thread ${i}: invalid threadkey ${JSON.stringify(row?.threadkey)}`)
+    if (typeof row.title !== 'string' || !row.title.trim()) return warnings.push(`thread ${i}: empty title`)
+    const url = httpUrl(row.url)
+    if (row.url !== undefined && !url) warnings.push(`thread ${i}: url is not an http(s) URL`)
+    threads.push({
+      threadkey: row.threadkey,
+      title: row.title.replace(/[\r\n]+/g, ' ').trim(),
+      resCount: Number.isInteger(row.resCount) && row.resCount >= 0 ? row.resCount : 0,
+      ...(url ? { url } : {}),
+    })
+  })
+  return { page, ranges, threads, warnings }
 }

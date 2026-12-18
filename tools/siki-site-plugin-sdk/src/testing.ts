@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { checkRef, toDatText, toSubjectText } from './convert'
+import { checkArchivePage, checkRef, checkThreadList, toDatText, toSubjectText } from './convert'
 import { siteErrors } from './errors'
 import { checkFetchRequest, checkSendRequest } from './fetch'
 import { checkActionResult, checkPostResult, checkVoteResult } from './post'
@@ -12,7 +12,7 @@ import { parseLocalDate } from './date'
 import { validateManifest, type ManifestResult } from './manifest'
 import {
   SITE_PLUGIN_API_LEVEL, SITE_PLUGIN_API_VERSION,
-  type BoardRef, type FetchInit, type FetchResult, type PostContext, type PostDraft, type SendInit, type SiteContext,
+  type ActionInput, type ArchivePage, type BoardRef, type FetchInit, type FetchResult, type PostContext, type PostDraft, type SendInit, type SiteContext,
   type SitePlugin, type SiteRef, type ThreadDraft, type ThreadFetchOptions, type ThreadPage, type ThreadRef, type ThreadRow, type VoteKind,
 } from './types'
 
@@ -112,16 +112,31 @@ export async function runResolveUrl(plugin: SitePlugin, url: string, ctx: SiteCo
   return { ref, error: ref ? checkRef(ref, domains) : undefined }
 }
 
-/** Runs getThreadList and returns the subject lines Siki would parse. */
-export async function runThreadList(plugin: SitePlugin, ref: BoardRef, ctx: SiteContext) {
-  const rows: ThreadRow[] = await plugin.getThreadList(ref, ctx)
-  return { rows, ...toSubjectText(rows) }
+/**
+ * Runs getThreadList and returns the subject lines Siki would parse. Pass `cursor` (a
+ * previous result's `next`) to read the continuation of the list as Siki does.
+ */
+export async function runThreadList(plugin: SitePlugin, ref: BoardRef, ctx: SiteContext, cursor?: string) {
+  const checked = checkThreadList(await plugin.getThreadList(ref, ctx, cursor === undefined ? {} : { cursor }))
+  const rows: ThreadRow[] = checked.rows
+  const subject = toSubjectText(rows)
+  return { rows, next: checked.next, text: subject.text, warnings: [...checked.warnings, ...subject.warnings] }
 }
 
 /** Runs getThread and returns the dat text Siki would parse. */
 export async function runThread(plugin: SitePlugin, ref: ThreadRef, ctx: SiteContext, opts: Partial<ThreadFetchOptions> = {}) {
   const page: ThreadPage = await plugin.getThread(ref, { knownCount: 0, retry: false, ...opts }, ctx)
   return { page, ...toDatText(page) }
+}
+
+/**
+ * Runs getArchive and checks the result as Siki does: `page`, `ranges` and `threads` are
+ * what the past-log warehouse would show, `warnings` what Siki would drop.
+ */
+export async function runArchive(plugin: SitePlugin, ref: BoardRef, ctx: SiteContext, page = 0) {
+  if (!plugin.getArchive) throw new Error('the plugin has no getArchive')
+  const value: ArchivePage = await plugin.getArchive(ref, page, ctx)
+  return { value, ...checkArchivePage(value, page) }
 }
 
 const draftOf = (d: Partial<PostDraft>): PostDraft => ({ name: '', mail: '', message: '', confirmed: false, ...d })
@@ -153,11 +168,12 @@ export async function runVote(plugin: SitePlugin, ref: ThreadRef, kind: VoteKind
 
 /**
  * Runs post.runAction; `message` is what Siki would show (`done` when the plugin gives
- * none) and `reload` whether it would re-read the thread.
+ * none) and `reload` whether it would re-read the thread. `input` is what the action's
+ * declaration has Siki pass (the delete password).
  */
-export async function runAction(plugin: SitePlugin, action: string, ref: ThreadRef, ctx: TestContext, done = '完了しました') {
+export async function runAction(plugin: SitePlugin, action: string, ref: ThreadRef, ctx: TestContext, done = '完了しました', input: ActionInput = {}) {
   if (!plugin.post?.runAction) throw new Error('the plugin has no post.runAction')
   const warnings: string[] = []
-  const result = checkActionResult(await plugin.post.runAction(action, ref, ctx), done, warnings)
+  const result = checkActionResult(await plugin.post.runAction(action, ref, ctx, input), done, warnings)
   return { ...result, warnings }
 }

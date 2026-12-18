@@ -12,6 +12,7 @@ var _nodeFs = require("node:fs");
 var _nodeModule = require("node:module");
 var _nodePath = require("node:path");
 var _manifest = require("./manifest");
+var _patch = require("./patch");
 var _post = require("./post");
 var _registry = require("./registry");
 var _zip = require("./zip");
@@ -60,6 +61,13 @@ function checkPlugin(dir) {
     delete req.cache[req.resolve(main)];
     const mod = req(main);
     const plugin = mod?.default ?? mod;
+    if (manifest.patch) {
+      const patchProblems = (0, _patch.patchHandlerProblems)(manifest.patch, plugin);
+      return {
+        manifest,
+        errors: patchProblems
+      };
+    }
     const missing = REQUIRED.filter(k => typeof plugin?.[k] !== 'function');
     if (missing.length) return {
       manifest,
@@ -141,6 +149,12 @@ async function verifyRegistry(registry, fetchFn) {
         if (extra.length) throw new Error(`domains not listed in the registry: ${extra.join(', ')}`);
         const unlisted = (0, _manifest.postSummary)(manifest.post).filter(k => !(p.post ?? []).includes(k));
         if (unlisted.length) throw new Error(`writing not listed in the registry's post: ${unlisted.join(', ')}`);
+        if (JSON.stringify(manifest.patch ? {
+          targets: manifest.patch.targets,
+          parts: manifest.patch.parts
+        } : undefined) !== JSON.stringify(p.patch)) {
+          throw new Error(`siki.patch's targets and parts differ from the registry's patch`);
+        }
         const main = manifest.main.replace(/\\/g, '/').replace(/^\.\//, '');
         if (!(0, _zip.readZipFile)(zip, main, 64 * 1024 * 1024)) throw new Error(`main file is missing: ${manifest.main}`);
       } catch (e) {
@@ -194,7 +208,8 @@ async function main(argv, out = console, deps = {}) {
           errors.forEach(e => out.error(`error: ${e}`));
           return 1;
         }
-        out.log(`ok: ${manifest.id} ${manifest.version} (apiVersion ${manifest.apiVersion} level ${manifest.apiLevel}, ${manifest.domains.join(', ')})`);
+        const serves = manifest.patch ? `patch ${manifest.patch.targets.join(', ')}: ${manifest.patch.parts.join(', ')}` : manifest.domains.join(', ');
+        out.log(`ok: ${manifest.id} ${manifest.version} (apiVersion ${manifest.apiVersion} level ${manifest.apiLevel}, ${serves})`);
         return 0;
       }
     case 'pack':

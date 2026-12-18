@@ -84,6 +84,11 @@ function checkPlugin(p, where, errors, strict) {
   if (p.post !== undefined && (!Array.isArray(p.post) || !p.post.length || !p.post.every(summaryValue) || new Set(p.post).size !== p.post.length)) {
     errors.push(`${name}: post must list some of ${POST_SUMMARY_KEYS.join(', ')}`);
   }
+  const list = (v, allowed) => Array.isArray(v) && v.length > 0 && v.every(x => allowed.includes(x)) && new Set(v).size === v.length;
+  if (p.patch !== undefined && !(p.patch && typeof p.patch === 'object' && list(p.patch.targets, _manifest.PATCH_TARGETS) && list(p.patch.parts, _manifest.PATCH_PARTS))) {
+    errors.push(`${name}: patch must list targets (${_manifest.PATCH_TARGETS.join(', ')}) and parts (${_manifest.PATCH_PARTS.join(', ')})`);
+  }
+  if (p.patch !== undefined && p.post !== undefined) errors.push(`${name}: a patch does not write: remove post`);
   const versions = [];
   if (!Array.isArray(p.versions) || !p.versions.length) errors.push(`${name}: versions must not be empty`);else p.versions.forEach((v, i) => {
     const checked = checkVersion(v, `${name} versions[${i}]`, errors);
@@ -101,6 +106,12 @@ function checkPlugin(p, where, errors, strict) {
     versions,
     ...(p.post ? {
       post: [...p.post]
+    } : {}),
+    ...(p.patch ? {
+      patch: {
+        targets: [...p.patch.targets],
+        parts: [...p.patch.parts]
+      }
     } : {})
   };
 }

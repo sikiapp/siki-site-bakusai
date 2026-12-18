@@ -14,6 +14,7 @@ import { createRequire } from 'node:module'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 
 import { SDK_HOST_API, checkApi, postSummary, readApiRequirement, validateManifest } from './manifest'
+import { patchHandlerProblems } from './patch'
 import { postHandlerProblems } from './post'
 import { parseRegistry, type Registry } from './registry'
 import type { SitePluginManifest } from './types'
@@ -45,6 +46,10 @@ export function checkPlugin(dir: string): CheckResult {
     delete req.cache[req.resolve(main)]
     const mod = req(main)
     const plugin = mod?.default ?? mod
+    if (manifest.patch) {
+      const patchProblems = patchHandlerProblems(manifest.patch, plugin)
+      return { manifest, errors: patchProblems }
+    }
     const missing = REQUIRED.filter(k => typeof plugin?.[k] !== 'function')
     if (missing.length) return { manifest, errors: [`main does not export: ${missing.join(', ')}`] }
     const postProblems = postHandlerProblems(manifest.post, plugin)
@@ -105,6 +110,9 @@ export async function verifyRegistry(registry: Registry, fetchFn: Fetch): Promis
         if (extra.length) throw new Error(`domains not listed in the registry: ${extra.join(', ')}`)
         const unlisted = postSummary(manifest.post).filter(k => !(p.post ?? []).includes(k))
         if (unlisted.length) throw new Error(`writing not listed in the registry's post: ${unlisted.join(', ')}`)
+        if (JSON.stringify(manifest.patch ? { targets: manifest.patch.targets, parts: manifest.patch.parts } : undefined) !== JSON.stringify(p.patch)) {
+          throw new Error(`siki.patch's targets and parts differ from the registry's patch`)
+        }
         const main = manifest.main.replace(/\\/g, '/').replace(/^\.\//, '')
         if (!readZipFile(zip, main, 64 * 1024 * 1024)) throw new Error(`main file is missing: ${manifest.main}`)
       } catch (e) {
@@ -150,7 +158,8 @@ export async function main(argv: string[], out = console, deps: { fetch?: Fetch 
         errors.forEach(e => out.error(`error: ${e}`))
         return 1
       }
-      out.log(`ok: ${manifest.id} ${manifest.version} (apiVersion ${manifest.apiVersion} level ${manifest.apiLevel}, ${manifest.domains.join(', ')})`)
+      const serves = manifest.patch ? `patch ${manifest.patch.targets.join(', ')}: ${manifest.patch.parts.join(', ')}` : manifest.domains.join(', ')
+      out.log(`ok: ${manifest.id} ${manifest.version} (apiVersion ${manifest.apiVersion} level ${manifest.apiLevel}, ${serves})`)
       return 0
     }
     case 'pack': {

@@ -53,6 +53,29 @@ export type ThreadRow = {
   thumbnail?: string
 }
 
+export type ThreadListOptions = {
+  /**
+   * Set only when Siki asks for the continuation of the list: the previous
+   * ThreadListPage.next. A call without it updates the list from its start.
+   */
+  cursor?: string
+}
+
+/**
+ * A part of a board's thread list, for sites that list their threads over several pages.
+ * Siki shows "続きを読む" at the end of the list while `next` is set, and adds the
+ * threads the continuation returns after the ones it has. See
+ * docs/Site_Plugin_Board_Paging_Plan.md.
+ */
+export type ThreadListPage = {
+  threads: ThreadRow[]
+  /**
+   * The value to read the rest of the list with, such as the next page's number or URL
+   * (at most 1000 characters). Absent when this part ends the list.
+   */
+  next?: string
+}
+
 export type ThreadFetchOptions = {
   /** Posts already stored, for deciding an incremental fetch. */
   knownCount: number
@@ -83,6 +106,12 @@ export type ThreadFetchOptions = {
    * first open; Siki drops any posts numbered before it.
    */
   first?: number
+  /**
+   * The cursor the last getThread returned for this thread (ThreadPage.cursor). Absent on
+   * the first open, on retry, and for a thread stored without one (such as a log a
+   * built-in interpreter stored).
+   */
+  cursor?: string
 }
 
 /** Post numbers from..to, 1-based and inclusive. */
@@ -111,11 +140,41 @@ export type Post = {
   postId?: string
   /** Ratings shown with the post, for sites that declare siki.post.votes. */
   votes?: { up?: number, down?: number }
+  /**
+   * Plain text. The poster's host or IP address as the site shows it. When a post's host
+   * has a "." or ":", Siki warns in the post form that the thread shows posters' hosts.
+   */
+  host?: string
+  /** Plain text. The post's own subject line, for sites that give each post one. */
+  subject?: string
+  /**
+   * The site hides the post because readers asked to delete it (futaba's "del"). Siki marks
+   * it and can filter it. Not for posts that are gone: those are `deleted`.
+   */
+  isolated?: boolean
+  /**
+   * The poster's level as the site shows it beside the name, taken out of the name (such
+   * as ■忍【LV12,…】). label (plain text) shows beside the name; value is the level
+   * readers can filter by, a whole number from 0.
+   */
+  level?: { label: string, value?: number }
 }
 
 export type ThreadPage = {
   /** Kept from stored data when absent. Applied through post 1, or directly for windowed threads. */
   title?: string
+  /**
+   * Plain text. Who started the thread, as ThreadRow.author (such as a reporter's name
+   * taken off the end of the title). Applied through post 1, like title. When it is absent
+   * on the thread's first fetch, Siki uses the author the stored board list gave the thread.
+   */
+  author?: string
+  /**
+   * Plain text. The thread's own name for anonymous posts, where the site lets a thread
+   * set one (such as `!774:` in post 1); BoardInfo.noname applies otherwise. Absent keeps
+   * the stored one; an empty string clears it.
+   */
+  noname?: string
   /** May be partial: posts go to their number's position and stored posts fill the gaps. */
   posts: Post[]
   /** The thread can no longer receive posts (past log). */
@@ -126,10 +185,41 @@ export type ThreadPage = {
    * scrolls to them. Defaults to the last known total or the highest post number.
    */
   total?: number
+  /** Milliseconds. When the site is expected to remove the thread; Siki shows it. */
+  expiresAt?: number
+  /**
+   * A value of the plugin's own, at most 1024 characters, that Siki stores with the
+   * thread and passes back as ThreadFetchOptions.cursor on the next fetch, such as the
+   * byte length of a dat file for a range request. Absent keeps the stored cursor when
+   * there is one and the fetch was not a retry; an empty string clears it.
+   */
+  cursor?: string
+}
+
+/** A page of a board's past-log listing the reader can pick, such as a year. */
+export type ArchiveRange = {
+  /** Passed back to getArchive. An integer, 0 or more. */
+  page: number
+  /** Plain text shown for the page, at most 100 characters. */
+  label: string
+}
+
+/** One page of a board's past-log listing (getArchive). */
+export type ArchivePage = {
+  /** The page returned, one of ranges. Defaults to the page asked for. */
+  page?: number
+  /** Every page the reader can pick. The first is the one Siki shows first. */
+  ranges: ArchiveRange[]
+  /** The threads on this page. threadkey, title and resCount are used, and url when set. */
+  threads: ThreadRow[]
 }
 
 export type FetchInit = {
   method?: 'GET' | 'HEAD'
+  /**
+   * Header names are case-insensitive. A cookie header is merged with the cookies Siki
+   * holds for the site; a cookie given here wins over one of the same name.
+   */
   headers?: Record<string, string>
   /** Response encoding such as 'utf8' or 'cp932'; 'auto' detects it. Defaults to 'utf8'. */
   encoding?: string
@@ -209,13 +299,27 @@ export type SitePostManifest = {
   actions?: SiteAction[]
   /** Seconds Siki waits before the next post to this site. */
   waitSeconds?: number
+  /** The post form offers a drawing of this size in pixels (PostDraft.drawing). */
+  drawing?: SitePostDrawing
+  /** How the post menu's reply and quote write into the post form. Defaults to `>>n` and `> `. */
+  quote?: SitePostQuote
 }
+
+/** siki.post.drawing: the canvas size, each 16 to 2000 pixels. */
+export type SitePostDrawing = { width: number, height: number }
+
+/**
+ * siki.post.quote. `reply` is the text the reply item puts in the form, with exactly one
+ * of {num} (the post's number as shown) or {postId} (Post.postId). `line` starts each
+ * quoted line. Both at most 20 characters, on one line.
+ */
+export type SitePostQuote = { reply: string, line?: string }
 
 export type VoteKind = 'up' | 'down'
 
-/** The images the post form accepts. Siki checks a file against these before posting. */
+/** The files the post form accepts. Siki checks a file against these before posting. */
 export type SitePostFiles = {
-  /** Of image/jpeg, image/png, image/gif and image/webp; Siki tells them by their content. */
+  /** Of image/jpeg, image/png, image/gif, image/webp, video/webm and video/mp4; Siki tells them by their content. */
   types: string[]
   /** Largest file, in bytes. */
   maxBytes: number
@@ -229,7 +333,15 @@ export type SiteAction = {
   label: string
   /** Asked before the operation runs; without it the operation runs at once. At most 200 characters. */
   confirm?: string
+  /**
+   * The operation needs the delete password set in the post form; runAction receives it
+   * as input.deletePassword. The post menu then also offers to set the password.
+   */
+  deletePassword?: boolean
 }
+
+/** What the user gave for an action, as its SiteAction declares. */
+export type ActionInput = { deletePassword?: string }
 
 /** An attached file's content; plugins never see its path. */
 export type PostFile = { name: string, type: string, data: Uint8Array }
@@ -251,6 +363,8 @@ export type PostDraft = {
   files?: PostFile[]
   /** The delete password set in the post form, for plugins that declare siki.post.deletePassword. */
   deletePassword?: string
+  /** The drawing made in Siki (image/png), for plugins that declare siki.post.drawing. */
+  drawing?: PostFile
 }
 
 export type ThreadDraft = PostDraft & { subject: string }
@@ -289,13 +403,21 @@ export type MultipartPart = { name: string, value: string } | { name: string, fi
 
 export type SendInit = {
   method: 'GET' | 'POST' | 'PUT' | 'DELETE'
+  /**
+   * Header names are case-insensitive. A cookie header is merged with the cookies Siki
+   * holds for the site; a cookie given here wins over one of the same name.
+   */
   headers?: Record<string, string>
   /**
    * A string is sent as is; an object as application/x-www-form-urlencoded; an array of
-   * parts as multipart/form-data (utf8 only).
+   * parts as multipart/form-data.
    */
   body?: string | Record<string, string> | MultipartPart[]
-  /** Encoding of a form body and of the response, such as 'utf8' or 'cp932'. Defaults to 'utf8'. */
+  /**
+   * Encoding of a form body, of multipart string values and of the response, such as
+   * 'utf8' or 'cp932'. Characters the encoding lacks are sent as numeric character
+   * references, as a browser does. Defaults to 'utf8'.
+   */
   encoding?: string
 }
 
@@ -315,9 +437,9 @@ export interface SitePostHandlers {
   vote?(ref: ThreadRef, kind: VoteKind, ctx: PostContext): Promise<VoteResult>
   /**
    * Runs one of siki.post.actions on a post. ref.res is the post's number and ref.postId
-   * its stored id, if any. Throws on failure.
+   * its stored id, if any. input carries what the action declares it needs. Throws on failure.
    */
-  runAction?(action: string, ref: ThreadRef, ctx: PostContext): Promise<ActionResult>
+  runAction?(action: string, ref: ThreadRef, ctx: PostContext, input: ActionInput): Promise<ActionResult>
 }
 
 export interface SitePlugin {
@@ -325,10 +447,138 @@ export interface SitePlugin {
   resolveUrl(url: URL, ctx: SiteContext): SiteRef | null | Promise<SiteRef | null>
   buildUrl(ref: SiteRef): string
   getBoardInfo?(ref: BoardRef, ctx: SiteContext): Promise<BoardInfo>
-  getThreadList(ref: BoardRef, ctx: SiteContext): Promise<ThreadRow[]>
+  /**
+   * The board's threads. Return a ThreadListPage with `next` to let the reader read the
+   * rest of a long list; opts.cursor is then set when it asks for the rest.
+   */
+  getThreadList(ref: BoardRef, ctx: SiteContext, opts?: ThreadListOptions): Promise<ThreadRow[] | ThreadListPage>
   getThread(ref: ThreadRef, opts: ThreadFetchOptions, ctx: SiteContext): Promise<ThreadPage>
+  /**
+   * The board's past-log listing, for Siki's past-log warehouse. `page` is 0 at first,
+   * when the plugin picks the page to show (such as the latest year), and afterwards one
+   * of the ranges it returned.
+   */
+  getArchive?(ref: BoardRef, page: number, ctx: SiteContext): Promise<ArchivePage>
   /** Writing, for plugins that declare siki.post. */
   post?: SitePostHandlers
+}
+
+/** A built-in interpreter a patch plugin (siki.type "patch") may change. */
+export type PatchTarget = '5ch' | 'bbspink'
+/** The communication a patch plugin replaces: the board list, the dat, the post request. */
+export type PatchPart = 'board' | 'thread' | 'post'
+
+/**
+ * siki.patch, for siki.type "patch": the plugin replaces only the requests of built-in
+ * interpreters; the built-in still parses, signs in and posts. See
+ * docs/Site_Plugin_5ch_Patch_Plan.md §4.1.
+ */
+export type SitePatchManifest = {
+  targets: PatchTarget[]
+  parts: PatchPart[]
+  /** The last Siki version (x.y.z) the patch runs on, once its fix is in the built-in. */
+  untilSiki?: string
+}
+
+/**
+ * The board list request (lastmodify.txt or subject.txt). Return null to let the
+ * built-in read it.
+ */
+export type PatchBoardRequest = {
+  target: PatchTarget
+  server: string
+  board: string
+  /** The file the built-in would read. */
+  url: string
+  /** The site setting for the list source. */
+  mode: 'lastmodify' | 'subject' | 'hibrid'
+  /**
+   * The formats the built-in can parse for this request. subject.txt only, when it asked
+   * for subject.txt or reads bbspink through the API.
+   */
+  accepts: ('lastmodify' | 'subject')[]
+  /** if-modified-since, if-none-match, user-agent and the like, as the built-in sends them. */
+  headers: Record<string, string>
+}
+
+export type PatchBoardResult = {
+  status: number
+  headers?: Record<string, string>
+  /** The text of the file, as ctx.fetch returns it. */
+  text: string
+  /**
+   * What text is. subject on a lastmodify.txt request makes the board read subject.txt
+   * from then on, as the built-in does when lastmodify.txt fails.
+   */
+  format: 'lastmodify' | 'subject'
+}
+
+/** The dat request. Return null to let the built-in read it. */
+export type PatchThreadRequest = {
+  target: PatchTarget
+  server: string
+  board: string
+  threadkey: string
+  /** The dat URL the built-in would read. */
+  url: string
+  headers: Record<string, string>
+  /**
+   * Set for an update: the stored dat's length in bytes. Read from byte fromByte - 1, as
+   * the built-in does, and check that byte is a line feed.
+   */
+  range?: { fromByte: number }
+  /** True when Siki reads the thread again after a failure; range is then absent. */
+  retry: boolean
+}
+
+export type PatchThreadResult = {
+  /** 206 with partial; 200 for the whole dat; 304, 404 and the like pass through. */
+  status: number
+  headers?: Record<string, string>
+  /**
+   * The dat (name<>mail<>date ID<>body<>title lines). With partial, only the lines after
+   * fromByte, without the leading line feed.
+   */
+  text: string
+  /** text holds only the lines after range.fromByte. Needs status 206 and a range. */
+  partial?: boolean
+  /** The stored dat no longer ends at fromByte: Siki reads the whole thread again. */
+  rangeMismatch?: boolean
+  /** The whole dat's length in bytes, for the next update. Without it the next read is whole. */
+  totalBytes?: number
+}
+
+/**
+ * The post the built-in is about to send to bbs.cgi. Return changes, or null to send
+ * it as it is. Siki sends it; the built-in reads the answer.
+ */
+export type PatchPostRequest = {
+  target: PatchTarget
+  kind: 'reply' | 'createThread'
+  url: string
+  /** The form fields (FROM, mail, MESSAGE, bbs, key, time, submit and the like). */
+  form: Record<string, string>
+  /** The headers the built-in set. Siki adds the session's cookies when it sends. */
+  headers: Record<string, string>
+}
+
+export type PatchPostResult = {
+  /** An https URL on one of siki.domains. */
+  url?: string
+  /** Replaces the whole form. */
+  form?: Record<string, string>
+  /** Replaces the whole set of headers. */
+  headers?: Record<string, string>
+}
+
+/**
+ * What a patch plugin exports: one function for each part in siki.patch.parts. Each
+ * returns null to leave the request to the built-in; a throw does the same, with a warning.
+ */
+export interface SitePatch {
+  board?(req: PatchBoardRequest, ctx: SiteContext): Promise<PatchBoardResult | null>
+  thread?(req: PatchThreadRequest, ctx: SiteContext): Promise<PatchThreadResult | null>
+  post?(req: PatchPostRequest, ctx: SiteContext): Promise<PatchPostResult | null>
 }
 
 /**
@@ -367,6 +617,16 @@ export type SitePluginManifest = {
   login?: SiteLogin[]
   post?: SitePostManifest
   thread?: SiteThreadManifest
+  /**
+   * siki.http2: false sends every request of the plugin (ctx.fetch and ctx.send) over
+   * HTTP/1.1, for sites that fail over HTTP/2. Absent uses Siki's setting.
+   */
+  http2?: false
+  /**
+   * Set for siki.type "patch". Such a plugin serves no domain: siki.domains are the hosts
+   * it may send posts to.
+   */
+  patch?: SitePatchManifest
 }
 
 /** siki.thread.window: keep only the newest rows of a very long thread. */
@@ -390,4 +650,23 @@ export type SiteThreadManifest = {
    * Siki drops posts before the window and passes its start as ThreadFetchOptions.first.
    */
   window?: SiteThreadWindow
+  /**
+   * Post.name carries the 2ch-style slip the site appends, `name</b> (nick xxxx-yyyy [IP])<b>`.
+   * Siki splits it as for built-in 2ch-style sites: the nickname, the slip (xxxx-yyyy) as a
+   * second ID that is counted and can be filtered, and slips in bodies as ID popups.
+   */
+  slip?: boolean
+  /** false: `>>n` in bodies is not a link to post n (the site quotes otherwise; see postAnchor). */
+  numberAnchors?: boolean
+  /**
+   * 0: Siki shows the first post as number 0, as the site does. Display only: Post.num,
+   * knownCount and ranges still count from 1.
+   */
+  numberFrom?: 0 | 1
+  /**
+   * "discord": Siki styles Discord-style marks in bodies, as for the built-in open2ch:
+   * ||spoiler||, **bold**, __underline__, *italic* or _italic_, ~~strike~~. Links and
+   * anchors are left alone. Bodies keep the marks as the site writes them.
+   */
+  markup?: 'discord'
 }

@@ -21,7 +21,7 @@ export type CheckedSend = {
   form?: Record<string, string>
   /** A body sent as is. */
   text?: string
-  /** A multipart/form-data body, sent in utf8. */
+  /** A multipart/form-data body; string values are sent in `encoding`. */
   parts?: MultipartPart[]
 }
 
@@ -29,8 +29,7 @@ export type CheckedSend = {
 const isBytes = (v: unknown): v is Uint8Array => Object.prototype.toString.call(v) === '[object Uint8Array]'
 
 /** Parts of a multipart body as checked: unique names, string values, files with bytes. */
-function checkParts(body: unknown[], encoding: string): MultipartPart[] {
-  if (!/^utf-?8$/i.test(encoding)) throw new TypeError('ctx.send sends a multipart body in utf8 only')
+function checkParts(body: unknown[]): MultipartPart[] {
   const names = new Set<string>()
   return body.map((p: any, i) => {
     if (!p || typeof p !== 'object' || typeof p.name !== 'string' || !p.name) throw new TypeError(`ctx.send multipart part ${i} needs a name`)
@@ -72,7 +71,7 @@ export function checkSendRequest(url: string, init: SendInit, domains: string[])
   const checked: CheckedSend = { method, encoding: init.encoding || 'utf8', headers: { ...init.headers } }
   const body = init.body
   if (typeof body === 'string') checked.text = body
-  else if (Array.isArray(body)) checked.parts = checkParts(body, checked.encoding)
+  else if (Array.isArray(body)) checked.parts = checkParts(body)
   else if (body !== undefined) {
     if (!body || typeof body !== 'object' || Object.values(body).some(v => typeof v !== 'string')) {
       throw new TypeError('ctx.send body must be a string, an object of strings or multipart parts')

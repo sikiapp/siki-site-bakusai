@@ -1,6 +1,6 @@
 {
   "name": "siki-site-bakusai",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "Siki site plugin for 爆サイ.com (bakusai.com)",
   "private": true,
   "main": "dist/index.js",

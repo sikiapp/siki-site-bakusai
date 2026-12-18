@@ -1,7 +1,8 @@
 // The registry index (index.json) that lists reviewed site plugins.
 // See docs/Site_Plugin_V1_Plan.md §8.1.
 
-import { DOMAIN_RE, ID_RE, SEMVER_RE, checkApi, type HostApi } from './manifest'
+import { DOMAIN_RE, ID_RE, PATCH_PARTS, PATCH_TARGETS, SEMVER_RE, checkApi, type HostApi } from './manifest'
+import type { PatchPart, PatchTarget } from './types'
 
 /** What a registry entry may say a plugin writes (siki.post, summarized by postSummary). */
 export const POST_SUMMARY_KEYS = ['reply', 'createThread', 'files', 'votes', 'actions']
@@ -38,6 +39,11 @@ export type RegistryPlugin = {
    * only what is named here.
    */
   post?: string[]
+  /**
+   * For a patch plugin (siki.type "patch"): the built-ins it changes and the requests it
+   * replaces, as in siki.patch. Its domains are then the hosts it posts to.
+   */
+  patch?: { targets: PatchTarget[], parts: PatchPart[] }
   versions: RegistryVersion[]
 }
 
@@ -104,6 +110,11 @@ function checkPlugin(p: any, where: string, errors: string[], strict: boolean): 
   if (p.post !== undefined && (!Array.isArray(p.post) || !p.post.length || !p.post.every(summaryValue) || new Set(p.post).size !== p.post.length)) {
     errors.push(`${name}: post must list some of ${POST_SUMMARY_KEYS.join(', ')}`)
   }
+  const list = (v: unknown, allowed: string[]) => Array.isArray(v) && v.length > 0 && v.every(x => allowed.includes(x)) && new Set(v).size === v.length
+  if (p.patch !== undefined && !(p.patch && typeof p.patch === 'object' && list(p.patch.targets, PATCH_TARGETS) && list(p.patch.parts, PATCH_PARTS))) {
+    errors.push(`${name}: patch must list targets (${PATCH_TARGETS.join(', ')}) and parts (${PATCH_PARTS.join(', ')})`)
+  }
+  if (p.patch !== undefined && p.post !== undefined) errors.push(`${name}: a patch does not write: remove post`)
   const versions: RegistryVersion[] = []
   if (!Array.isArray(p.versions) || !p.versions.length) errors.push(`${name}: versions must not be empty`)
   else p.versions.forEach((v: unknown, i: number) => {
@@ -116,6 +127,7 @@ function checkPlugin(p: any, where: string, errors: string[], strict: boolean): 
     id: p.id, title: p.title.trim(), description: p.description, domains: [...p.domains],
     repository: p.repository, author: p.author.trim(), versions,
     ...(p.post ? { post: [...p.post] } : {}),
+    ...(p.patch ? { patch: { targets: [...p.patch.targets], parts: [...p.patch.parts] } } : {}),
   }
 }
 

@@ -17,6 +17,14 @@
     "./numbering": {
       "types": "./src/numbering.ts",
       "default": "./dist/numbering.js"
+    },
+    "./anchor": {
+      "types": "./src/anchor.ts",
+      "default": "./dist/anchor.js"
+    },
+    "./bbs2ch": {
+      "types": "./src/bbs2ch.ts",
+      "default": "./dist/bbs2ch.js"
     }
   },
   "bin": {

@@ -6,6 +6,7 @@ Object.defineProperty(exports, "__esModule", {
 exports.createTestContext = createTestContext;
 exports.readManifest = readManifest;
 exports.runAction = runAction;
+exports.runArchive = runArchive;
 exports.runCreateThread = runCreateThread;
 exports.runReply = runReply;
 exports.runResolveUrl = runResolveUrl;
@@ -155,12 +156,21 @@ async function runResolveUrl(plugin, url, ctx, domains) {
   };
 }
 
-/** Runs getThreadList and returns the subject lines Siki would parse. */
-async function runThreadList(plugin, ref, ctx) {
-  const rows = await plugin.getThreadList(ref, ctx);
+/**
+ * Runs getThreadList and returns the subject lines Siki would parse. Pass `cursor` (a
+ * previous result's `next`) to read the continuation of the list as Siki does.
+ */
+async function runThreadList(plugin, ref, ctx, cursor) {
+  const checked = (0, _convert.checkThreadList)(await plugin.getThreadList(ref, ctx, cursor === undefined ? {} : {
+    cursor
+  }));
+  const rows = checked.rows;
+  const subject = (0, _convert.toSubjectText)(rows);
   return {
     rows,
-    ...(0, _convert.toSubjectText)(rows)
+    next: checked.next,
+    text: subject.text,
+    warnings: [...checked.warnings, ...subject.warnings]
   };
 }
 
@@ -174,6 +184,19 @@ async function runThread(plugin, ref, ctx, opts = {}) {
   return {
     page,
     ...(0, _convert.toDatText)(page)
+  };
+}
+
+/**
+ * Runs getArchive and checks the result as Siki does: `page`, `ranges` and `threads` are
+ * what the past-log warehouse would show, `warnings` what Siki would drop.
+ */
+async function runArchive(plugin, ref, ctx, page = 0) {
+  if (!plugin.getArchive) throw new Error('the plugin has no getArchive');
+  const value = await plugin.getArchive(ref, page, ctx);
+  return {
+    value,
+    ...(0, _convert.checkArchivePage)(value, page)
   };
 }
 const draftOf = d => ({
@@ -217,12 +240,13 @@ async function runVote(plugin, ref, kind, ctx, shown = 0) {
 
 /**
  * Runs post.runAction; `message` is what Siki would show (`done` when the plugin gives
- * none) and `reload` whether it would re-read the thread.
+ * none) and `reload` whether it would re-read the thread. `input` is what the action's
+ * declaration has Siki pass (the delete password).
  */
-async function runAction(plugin, action, ref, ctx, done = '完了しました') {
+async function runAction(plugin, action, ref, ctx, done = '完了しました', input = {}) {
   if (!plugin.post?.runAction) throw new Error('the plugin has no post.runAction');
   const warnings = [];
-  const result = (0, _post.checkActionResult)(await plugin.post.runAction(action, ref, ctx), done, warnings);
+  const result = (0, _post.checkActionResult)(await plugin.post.runAction(action, ref, ctx, input), done, warnings);
   return {
     ...result,
     warnings

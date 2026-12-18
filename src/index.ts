@@ -18,7 +18,7 @@
 
 import type {
   BoardInfo, BoardRef, FetchResult, Post, PostContext, PostDraft, PostResult, SiteContext, SitePlugin,
-  SiteRef, ThreadDraft, ThreadFetchOptions, ThreadPage, ThreadRef, ThreadRow,
+  SiteRef, ThreadDraft, ThreadFetchOptions, ThreadListOptions, ThreadListPage, ThreadPage, ThreadRef, ThreadRow,
 } from 'siki-site-plugin-sdk'
 
 export const HOST = 'bakusai.com'
@@ -29,8 +29,6 @@ export const PAGE_SIZE = 50
 const THREAD_LIMIT = 1001
 /** Pages read in one update: a thread at THREAD_LIMIT, and some slack. */
 const MAX_PAGES = Math.ceil(THREAD_LIMIT / PAGE_SIZE) + 2
-/** Thread list pages read for a board (the built-in's board_load_atonce). */
-export const BOARD_PAGES = 3
 /**
  * Milliseconds between page requests, for all of the plugin's reads together. The site
  * refuses pages read about a second apart (thr_res:860), then every page for a few
@@ -192,29 +190,23 @@ const plugin: SitePlugin = {
     return info
   },
 
-  async getThreadList(ref: BoardRef, ctx: SiteContext): Promise<ThreadRow[]> {
+  // An update reads the first page of the list; the reader reads the next pages with
+  // 「続きを読む」, following the page's 次のページ link (nextListPage).
+  async getThreadList(ref: BoardRef, ctx: SiteContext, opts: ThreadListOptions = {}): Promise<ThreadListPage> {
     if (ref.host !== HOST || !boardParts(ref.board)) throw ctx.errors.notFound(`no board ${ref.board}`)
-    const pages: string[] = []
-    for (let page = 1; page <= BOARD_PAGES; page++) {
-      const res = await fetchPage(ctx, boardPageUrl(ref, page))
-      const error = res.status === 200 ? accessError(res.text) : undefined
-      if (page === 1) {
-        if (res.status !== 200) throw res.status === 404 ? ctx.errors.notFound() : new Error(`HTTP ${res.status}`)
-        if (error) throw error.missing ? ctx.errors.notFound(error.message) : new Error(error.message)
-      }
-      if (res.status !== 200 || error) break
-      pages.push(res.text)
+    let page = 1
+    if (opts.cursor !== undefined) {
+      page = Number(opts.cursor)
+      if (!Number.isSafeInteger(page) || page < 2) throw new Error(`invalid list page ${opts.cursor}`)
     }
-    const rows: ThreadRow[] = []
+    const res = await fetchPage(ctx, boardPageUrl(ref, page))
+    if (res.status !== 200) throw res.status === 404 && page === 1 ? ctx.errors.notFound() : new Error(`HTTP ${res.status}`)
+    const error = accessError(res.text)
+    if (error) throw error.missing && page === 1 ? ctx.errors.notFound(error.message) : new Error(error.message)
     const seen = new Set<string>()
-    for (const html of pages) {
-      for (const row of parseThreadList(html, ctx)) {
-        if (seen.has(row.threadkey)) continue
-        seen.add(row.threadkey)
-        rows.push(row)
-      }
-    }
-    return rows
+    const threads = parseThreadList(res.text, ctx).filter(row => !seen.has(row.threadkey) && !!seen.add(row.threadkey))
+    const next = nextListPage(res.text, page)
+    return next === undefined ? { threads } : { threads, next: String(next) }
   },
 
   async getThread(ref: ThreadRef, opts: ThreadFetchOptions, ctx: SiteContext): Promise<ThreadPage> {
@@ -476,6 +468,18 @@ export function listTime(text: string, ctx: SiteContext): number | undefined {
   const thisYear = at(year)
   // A date ahead of today is last year's.
   return thisYear !== undefined && thisYear > now + DAY ? at(year - 1) : thisYear
+}
+
+/**
+ * The page the list's 次のページ link leads to, when it comes after `page`. The site
+ * numbers the first page 2 and links p=3 from it; a link that does not go further (as
+ * when the site shows the first page for a page number it ignores) ends the list.
+ */
+export function nextListPage(html: string, page: number): number | undefined {
+  const link = html.match(/<span class="paging_nextlink"><a href="[^"]*\/p=(\d{1,6})\/"/) ??
+    html.match(/<div class="paging_nex_res_and_button"><a href="[^"]*\/p=(\d{1,6})\/"/)
+  const next = link ? Number(link[1]) : undefined
+  return next !== undefined && next > page ? next : undefined
 }
 
 /** Thread list entries: the picture layout (img_thlist, weather) and the text layout (thrListInner). */

@@ -67,6 +67,18 @@ Object.keys(_numbering).forEach(function (key) {
     }
   });
 });
+var _anchor = require("./anchor");
+Object.keys(_anchor).forEach(function (key) {
+  if (key === "default" || key === "__esModule") return;
+  if (Object.prototype.hasOwnProperty.call(_exportNames, key)) return;
+  if (key in exports && exports[key] === _anchor[key]) return;
+  Object.defineProperty(exports, key, {
+    enumerable: true,
+    get: function () {
+      return _anchor[key];
+    }
+  });
+});
 var _date = require("./date");
 Object.keys(_date).forEach(function (key) {
   if (key === "default" || key === "__esModule") return;
@@ -112,6 +124,18 @@ Object.keys(_post).forEach(function (key) {
     enumerable: true,
     get: function () {
       return _post[key];
+    }
+  });
+});
+var _patch = require("./patch");
+Object.keys(_patch).forEach(function (key) {
+  if (key === "default" || key === "__esModule") return;
+  if (Object.prototype.hasOwnProperty.call(_exportNames, key)) return;
+  if (key in exports && exports[key] === _patch[key]) return;
+  Object.defineProperty(exports, key, {
+    enumerable: true,
+    get: function () {
+      return _patch[key];
     }
   });
 });
