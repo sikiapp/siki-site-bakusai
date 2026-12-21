@@ -1,6 +1,6 @@
 {
   "name": "siki-site-bakusai",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Siki site plugin for 爆サイ.com (bakusai.com)",
   "private": true,
   "main": "dist/index.js",
@@ -9,6 +9,7 @@
     "type": "site",
     "id": "bakusai",
     "apiVersion": 1,
+    "apiLevel": 2,
     "title": "爆サイ.com",
     "description": "爆サイ.com の掲示板とスレッドを閲覧し、レスとスレッドを書き込む",
     "domains": [
@@ -37,10 +38,11 @@
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test \"test/**/*.test.ts\"",
     "validate": "npm run build && siki-site validate",
-    "pack": "npm run build && siki-site pack"
+    "pack": "npm run build && siki-site pack",
+    "update-boards": "node scripts/update-boards.mjs"
   },
   "devDependencies": {
-    "@romtenma/siki-site-plugin-sdk": "^1.1.0",
+    "@romtenma/siki-site-plugin-sdk": "^1.2.0",
     "@types/node": "^20.19.43",
     "esbuild": "^0.28.2",
     "tsx": "^4.23.15",

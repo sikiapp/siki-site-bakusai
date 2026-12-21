@@ -17,12 +17,15 @@
 // to the user. When the site asks for reCAPTCHA, the post is finished in Siki's browser.
 
 import type {
-  BoardInfo, BoardRef, FetchResult, Post, PostContext, PostDraft, PostResult, SiteContext, SitePlugin,
+  BoardInfo, BoardMenuCategory, BoardMenuEntry, BoardRef, FetchResult, Post, PostContext, PostDraft, PostResult, SiteContext, SitePlugin,
   SiteRef, ThreadDraft, ThreadFetchOptions, ThreadListOptions, ThreadListPage, ThreadPage, ThreadRef, ThreadRow,
 } from '@romtenma/siki-site-plugin-sdk'
+import { LOCAL_AREA_BOARDS, NATIONAL_BOARD_SNAPSHOT } from './boardsCatalog'
 
 export const HOST = 'bakusai.com'
 const ORIGIN = `https://${HOST}`
+/** Area menu read once per BBSMenu refresh to update national shared boards and Tokyo local boards. */
+export const MENU_URL = `${ORIGIN}/areamenu/acode=3/`
 /** Comments on a thread page. */
 export const PAGE_SIZE = 50
 /** The built-in's readonly_num: the top post and 1000 comments. */
@@ -177,6 +180,20 @@ const plugin: SitePlugin = {
     const base = `acode=1/ctgid=${ctgid}/bid=${bid}/tid=${ref.threadkey}`
     if (ref.res && ref.res > 1) return `${ORIGIN}/thr_res_show/${base}/rrid=${ref.res - 1}/`
     return `${ORIGIN}/thr_res/${base}`
+  },
+
+  async getBoards(ctx: SiteContext): Promise<BoardMenuCategory[]> {
+    try {
+      const res = await fetchPage(ctx, MENU_URL)
+      if (res.status === 200 && !accessError(res.text)) {
+        const live = parseAreaMenu(res.text)
+        if (live.length) return buildBoardMenu(live)
+      }
+      ctx.log.warn(`areamenu fetch unavailable (HTTP ${res.status}); using bundled board catalog`)
+    } catch (e) {
+      ctx.log.warn(`areamenu fetch failed; using bundled board catalog: ${e instanceof Error ? e.message : e}`)
+    }
+    return buildBoardMenu()
   },
 
   async getBoardInfo(ref: BoardRef, ctx: SiteContext): Promise<BoardInfo> {
@@ -442,6 +459,107 @@ async function dropForm(ctx: SiteContext, ref: ThreadRef) {
   if (!forms?.[formKey(ref)]) return
   delete forms[formKey(ref)]
   await ctx.store.set('forms', forms)
+}
+
+export type AreaMenuBoard = { board: string, title: string }
+export type AreaMenuSection = { category: string, whole: boolean, boards: AreaMenuBoard[] }
+
+const SKIP_MENU_CATEGORIES = new Set(['全部から検索', '最新', 'ピックアップ'])
+
+/** Parses /areamenu/acode=<n>/ into category sections with board keys and clean titles. */
+export function parseAreaMenu(html: string): AreaMenuSection[] {
+  const sections: AreaMenuSection[] = []
+  for (const box of html.split(/(?=<div class="ctg_box\b)/).slice(1)) {
+    const cls = box.match(/^<div class="ctg_box([^"]*)"/)?.[1] ?? ''
+    const rawCat = plainText(box.match(/<div class="ctgTitle">([\s\S]*?)<\/div>/)?.[1] ?? '')
+    if (!rawCat || SKIP_MENU_CATEGORIES.has(rawCat)) continue
+    const category = rawCat.replace(/掲示板$/, '').trim()
+    if (!category) continue
+    const boards: AreaMenuBoard[] = []
+    const seen = new Set<string>()
+    for (const m of box.matchAll(/<a\b[^>]*\shref="\/thr_tl\/[^"]*?\/ctgid=(\d{1,6})\/bid=(\d{1,8})\/[^"]*"[^>]*>([\s\S]*?)<\/a>/g)) {
+      const board = `${m[1]}_${m[2]}`
+      if (!BOARD_RE.test(board) || seen.has(board)) continue
+      const titleSpan = m[3].match(/<span class="ctg_menu_list_title">([\s\S]*?)<\/span>/)?.[1]
+      const title = plainText(titleSpan ?? m[3])
+      if (!title) continue
+      seen.add(board)
+      boards.push({ board, title })
+    }
+    if (boards.length) sections.push({ category, whole: /\bborder_whole\b/.test(cls), boards })
+  }
+  return sections
+}
+
+function unpackRows(rows: string): AreaMenuBoard[] {
+  const out: AreaMenuBoard[] = []
+  for (const line of rows.split('\n')) {
+    const tab = line.indexOf('\t')
+    if (tab <= 0) continue
+    const board = line.slice(0, tab)
+    const title = line.slice(tab + 1).trim()
+    if (BOARD_RE.test(board) && title) out.push({ board, title })
+  }
+  return out
+}
+
+/**
+ * Builds Siki's 2-level BBSMenu: national shared categories first, followed by per-area
+ * local board categories. When a live Tokyo areamenu is supplied, national shared boards
+ * and Tokyo local boards are refreshed from it while other areas come from the bundled catalog.
+ */
+export function buildBoardMenu(liveSections?: AreaMenuSection[]): BoardMenuCategory[] {
+  const nationalSnapshot = NATIONAL_BOARD_SNAPSHOT.map(([category, rows]) => ({ category, boards: unpackRows(rows) }))
+  const localAreas = LOCAL_AREA_BOARDS.map(([acode, category, rows]) => ({ acode, category, boards: unpackRows(rows) }))
+
+  const nationalKnownIds = new Set(nationalSnapshot.flatMap(c => c.boards.map(b => b.board)))
+  const tokyoKnownLocalIds = new Set(localAreas.find(a => a.acode === 3)?.boards.map(b => b.board) ?? [])
+  const otherAreaLocalIds = new Set(localAreas.filter(a => a.acode !== 3).flatMap(a => a.boards.map(b => b.board)))
+
+  const categories: BoardMenuCategory[] = []
+  const seen = new Set<string>()
+  const pushCategory = (category: string, list: AreaMenuBoard[]) => {
+    const boards: BoardMenuEntry[] = []
+    for (const item of list) {
+      if (seen.has(item.board)) continue
+      seen.add(item.board)
+      boards.push({ title: item.title, url: boardPageUrl({ type: 'board', host: HOST, board: item.board }, 1) })
+    }
+    if (boards.length) categories.push({ category, boards })
+  }
+
+  let liveTokyoLocal: AreaMenuBoard[] = []
+  let usedLiveNational = false
+  if (liveSections?.length) {
+    const liveNational: { category: string, boards: AreaMenuBoard[] }[] = []
+    for (const sec of liveSections) {
+      const nat: AreaMenuBoard[] = []
+      for (const b of sec.boards) {
+        if (otherAreaLocalIds.has(b.board)) continue
+        if (tokyoKnownLocalIds.has(b.board) || (!sec.whole && !nationalKnownIds.has(b.board))) {
+          liveTokyoLocal.push(b)
+        } else {
+          nat.push(b)
+        }
+      }
+      if (nat.length) liveNational.push({ category: sec.category, boards: nat })
+    }
+    if (liveNational.length) {
+      usedLiveNational = true
+      for (const sec of liveNational) pushCategory(sec.category, sec.boards)
+    }
+  }
+
+  if (!usedLiveNational) {
+    for (const sec of nationalSnapshot) pushCategory(sec.category, sec.boards)
+  }
+
+  for (const area of localAreas) {
+    const list = area.acode === 3 && liveTokyoLocal.length ? liveTokyoLocal : area.boards
+    pushCategory(area.category, list)
+  }
+
+  return categories
 }
 
 /** "🚨事件・事故ニュース" from "🚨事件・事故ニュース掲示板｜爆サイ.com東京版". */

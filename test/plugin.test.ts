@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
 
+import { checkBoardMenu } from '@romtenma/siki-site-plugin-sdk'
 import { createTestContext, readManifest, runCreateThread, runReply, runResolveUrl, runThread, runThreadList } from '@romtenma/siki-site-plugin-sdk/testing'
-import plugin, { bodyHtml, boardPageUrl, DONE_URL, lastPage, nextListPage, PAGE_SIZE, pageOf, pagePosts, setPageGap, threadPageUrl, toSiteAnchors } from '../src/index'
+import plugin, { bodyHtml, boardPageUrl, DONE_URL, lastPage, MENU_URL, nextListPage, PAGE_SIZE, pageOf, pagePosts, parseAreaMenu, setPageGap, threadPageUrl, toSiteAnchors } from '../src/index'
 
 // Pages are built here in the shape of bakusai.com's PC pages (December 2026) rather than
 // copied, so the tests hold no one's posts.
@@ -55,6 +56,7 @@ const range = (from: number, to: number) => Array.from({ length: Math.max(0, to 
 
 test('package.json is a valid manifest that writes replies and threads', () => {
   assert.deepEqual(readManifest(join(__dirname, '..')).errors, [])
+  assert.equal(manifest?.apiLevel, 2)
   assert.deepEqual(domains, ['bakusai.com'])
   assert.deepEqual(manifest?.post, { reply: true, createThread: true })
   assert.deepEqual(manifest?.thread, { partial: true }, 'long threads load as the reader scrolls')
@@ -317,4 +319,73 @@ test('page reads wait their turn, across calls', async () => {
   } finally {
     setPageGap(0)
   }
+})
+
+test('getBoards reads Tokyo areamenu once, merges with bundled regional boards, and falls back on error', async () => {
+  const sampleAreaMenu = `
+<div class="ctg_box border_new"><div class="ctgTitle">ピックアップ</div><ul>
+  <li><a href="/thr_tl/acode=3/ctgid=137/bid=1098/"><span class="ctg_menu_list_title">事件・事故ニュース</span></a></li>
+</ul></div>
+<div class="ctg_box border_whole"><div class="ctgTitle">ニュース掲示板</div><ul>
+  <li><a href="/img_nl/acode=3/ctgid=137/"><span class="ctg_menu_list_title">ニュース速報</span></a></li>
+  <li><a href="/thr_tl/acode=3/ctgid=137/bid=1098/"><span class="menu_emoji">🚨</span><span class="ctg_menu_list_title">事件・事故ニュース</span></a></li>
+  <li><a href="/thr_tl/acode=3/ctgid=137/bid=999999/"><span class="ctg_menu_list_title">新設全国ニュース</span></a></li>
+</ul></div>
+<div class="ctg_box"><div class="ctgTitle">雑談掲示板</div><ul>
+  <li><a href="/thr_tl/acode=3/ctgid=104/bid=523/"><span class="ctg_menu_list_title">TV実況中継</span></a></li>
+  <li><a href="/thr_tl/acode=3/ctgid=104/bid=411/"><span class="ctg_menu_list_title">東京雑談総合</span></a></li>
+  <li><a href="/thr_tl/acode=3/ctgid=104/bid=999998/"><span class="ctg_menu_list_title">新設東京ローカル板</span></a></li>
+</ul></div>`
+
+  const parsed = parseAreaMenu(sampleAreaMenu)
+  assert.deepEqual(parsed.map(s => [s.category, s.whole, s.boards.length]), [
+    ['ニュース', true, 2],
+    ['雑談', false, 3],
+  ])
+
+  const liveCtx = createTestContext({ routes: { [MENU_URL]: sampleAreaMenu } })
+  const liveMenu = await plugin.getBoards!(liveCtx)
+  assert.deepEqual(liveCtx.requests.map(r => r.url), [MENU_URL], 'only one request per BBSMenu refresh')
+  const checkedLive = checkBoardMenu(liveMenu)
+  assert.deepEqual(checkedLive.warnings, [])
+
+  const news = liveMenu.find(c => c.category === 'ニュース')
+  assert.deepEqual(news?.boards, [
+    { title: '事件・事故ニュース', url: `${O}/thr_tl/acode=1/ctgid=137/bid=1098/` },
+    { title: '新設全国ニュース', url: `${O}/thr_tl/acode=1/ctgid=137/bid=999999/` },
+  ])
+  const zatsudan = liveMenu.find(c => c.category === '雑談')
+  assert.deepEqual(zatsudan?.boards, [
+    { title: 'TV実況中継', url: `${O}/thr_tl/acode=1/ctgid=104/bid=523/` },
+  ])
+  const tokyo = liveMenu.find(c => c.category === '東京')
+  assert.deepEqual(tokyo?.boards, [
+    { title: '東京雑談総合', url: `${O}/thr_tl/acode=1/ctgid=104/bid=411/` },
+    { title: '新設東京ローカル板', url: `${O}/thr_tl/acode=1/ctgid=104/bid=999998/` },
+  ])
+  // Other bundled domestic areas are present alongside live Tokyo boards.
+  assert.ok(liveMenu.some(c => c.category === '北海道' && c.boards.some(b => b.title === '札幌市雑談')))
+  assert.ok(liveMenu.some(c => c.category === '大阪' && c.boards.length > 50))
+  assert.ok(liveMenu.some(c => c.category === '沖縄' && c.boards.length > 30))
+
+  // Access error or HTTP failure falls back cleanly to the bundled catalog.
+  const errCtx = createTestContext({ routes: { [MENU_URL]: '<title>アクセスエラー｜爆サイ.com</title>[ERROR_CODE:thr_res:841]' } })
+  const fallback = await plugin.getBoards!(errCtx)
+  assert.ok(errCtx.logs.some(l => l.level === 'warn'))
+  const checkedFallback = checkBoardMenu(fallback)
+  assert.deepEqual(checkedFallback.warnings, [])
+  assert.ok(fallback.length >= 40, 'national + 19 regional categories')
+
+  // Every returned board URL is unique and resolves back to a valid board reference.
+  const urls = new Set<string>()
+  for (const cat of fallback) {
+    for (const b of cat.boards) {
+      assert.equal(urls.has(b.url), false, `duplicate board URL: ${b.url}`)
+      urls.add(b.url)
+      const { ref, error } = await runResolveUrl(plugin, b.url, errCtx, domains)
+      assert.equal(error, undefined, b.url)
+      assert.equal(ref?.type, 'board', b.url)
+    }
+  }
+  assert.ok(urls.size > 3000, `expected >3000 boards, got ${urls.size}`)
 })
